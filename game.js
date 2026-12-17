@@ -2,6 +2,7 @@
   const $ = (id) => document.getElementById(id);
   const canvas = document.getElementById("game-canvas");
   const ctx = canvas.getContext("2d", { alpha: false });
+  const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
   const menuCanvas = $("menu-canvas");
   const menuCtx = menuCanvas.getContext("2d", { alpha: false });
   const mainMenu = $("main-menu");
@@ -24,8 +25,9 @@
   let menuPixelRatio = 1;
   let selectedLevelIndex = 0;
   let activeMode = "puzzle";
-  let beadMoveAnimation = null;
+  const beadMoveAnimations = new Set();
   let queuedPuzzleOutcome = null;
+  let celebrationStartedAt = null;
   let dragPointer = null;
   let suppressNextBoardClick = false;
   let suppressClickTimer = 0;
@@ -37,8 +39,21 @@
   let tutorialDemoRoute = null;
   let tutorialDemoAnimation = null;
   let audioContext = null;
+  let effectsBus = null;
+  let musicBus = null;
+  let ambienceSource = null;
+  let ambienceNodes = [];
+  let musicVoices = [];
+  let musicTimer = 0;
+  let musicChordIndex = 0;
   let storageWarningShown = false;
-  const settings = { soundEnabled: true, volume: 0.45 };
+  const settings = {
+    musicEnabled: true,
+    effectsEnabled: true,
+    muted: false,
+    musicVolume: 0.24,
+    effectsVolume: 0.45
+  };
   const bestScoreKey = "braided-delta-best-score";
   const unlockedLevelKey = "braided-delta-unlocked-level";
   const progressKey = "braided-delta-progress";
@@ -47,12 +62,13 @@
   const savedProgress = readSavedProgress();
   let bestScore = savedProgress.bestScore;
   let levelBestScores = { ...savedProgress.bestScores };
+  let levelBestStars = { ...savedProgress.bestStars };
   const completedLevels = new Set(savedProgress.completedLevels);
   const achievements = new Set(savedProgress.achievements);
+  let lastPuzzleResult = null;
   game.unlockedLevel = Math.max(game.unlockedLevel, savedProgress.unlockedLevel);
   puzzle.unlockedLevel = game.unlockedLevel;
-  settings.soundEnabled = savedProgress.settings.soundEnabled;
-  settings.volume = savedProgress.settings.volume;
+  Object.assign(settings, savedProgress.settings);
 
   const levelName = $("level-name");
   const levelNumber = $("level-number");
@@ -91,6 +107,7 @@
   function showOverlay(kind) {
     overlay.hidden = false;
     overlayMenuButton.hidden = true;
+    $("overlay-results").hidden = true;
     if (kind === "paused") {
       overlayEyebrow.textContent = "TAKE A BREATH";
       overlayTitle.innerHTML = activeMode === "puzzle" ? "The ledger<br><em>can wait.</em>" : "The current<br><em>can wait.</em>";
@@ -125,9 +142,15 @@
       const activeLevel = activeMode === "puzzle" ? puzzle.levelIndex : game.levelIndex;
       const hasNextLevel = activeLevel < game.levels.length - 1;
       overlayTitle.innerHTML = activeMode === "puzzle" ? "The ledger<br><em>is balanced.</em>" : "The braid<br><em>holds.</em>";
-      overlayCopy.textContent = hasNextLevel
-        ? `${activeMode === "puzzle" ? "Every column is in balance." : "The channels are flowing again."} You earned ${runScore.toLocaleString()} points.`
-        : `${activeMode === "puzzle" ? "Every column has found its measure." : "Every channel has found its way home."} Final score: ${runScore.toLocaleString()} points.`;
+      if (activeMode === "puzzle") {
+        renderPuzzleResults();
+        $("overlay-results").hidden = false;
+        overlayCopy.textContent = "Your score, efficiency, and star achievement are recorded below.";
+      } else {
+        overlayCopy.textContent = hasNextLevel
+          ? `The channels are flowing again. You earned ${runScore.toLocaleString()} points.`
+          : `Every channel has found its way home. Final score: ${runScore.toLocaleString()} points.`;
+      }
       overlayButton.innerHTML = hasNextLevel
         ? (activeMode === "puzzle" ? 'Open the next ledger <span aria-hidden="true">↗</span>' : 'Continue upriver <span aria-hidden="true">↗</span>')
         : 'Return to the delta <span aria-hidden="true">↻</span>';
@@ -156,14 +179,45 @@
     }
   }
 
+  function renderPuzzleResults() {
+    if (!lastPuzzleResult) return;
+    const result = lastPuzzleResult;
+    $("results-score").textContent = result.score.toLocaleString("en-US");
+    const stars = $("results-stars");
+    stars.setAttribute("aria-label", `${result.stars} of 3 stars earned`);
+    stars.querySelectorAll(".result-star").forEach((star, index) => {
+      const earned = index < result.stars;
+      star.textContent = earned ? "★" : "☆";
+      star.classList.toggle("is-earned", earned);
+    });
+    $("results-rating").textContent = ["", "SUCCESSFUL COMPLETION", "GOOD EFFICIENCY", "EXCELLENT PERFORMANCE"][result.stars];
+    $("results-moves").textContent = String(result.remainingMoves);
+    $("results-time").textContent = formatClock(Math.ceil(result.completionTime));
+    $("results-completion-bonus").textContent = result.scoreBreakdown.completion.toLocaleString("en-US");
+    $("results-match-bonus").textContent = result.scoreBreakdown.exactMatches.toLocaleString("en-US");
+    $("results-move-bonus").textContent = result.scoreBreakdown.moveEfficiency.toLocaleString("en-US");
+    $("results-time-bonus").textContent = result.scoreBreakdown.timeRemaining.toLocaleString("en-US");
+    $("results-record").textContent = result.newBestScore || result.improvedStars
+      ? `${result.newBestScore ? "NEW LEVEL BEST" : "BEST SCORE HELD"} · ${result.improvedStars ? "STAR RECORD IMPROVED" : `BEST ${result.bestStars}/3 STARS`}`
+      : `BEST ${result.bestScore.toLocaleString("en-US")} POINTS · ${result.bestStars}/3 STARS`;
+    $("results-record").classList.toggle("is-record", result.newBestScore || result.improvedStars);
+  }
+
   function readSavedProgress() {
     const defaults = {
       bestScore: 0,
       unlockedLevel: 0,
       completedLevels: [],
       bestScores: {},
+      bestStars: {},
       achievements: [],
-      settings: { soundEnabled: true, volume: 0.45 }
+      settings: {
+        musicEnabled: true,
+        effectsEnabled: true,
+        muted: false,
+        musicVolume: 0.24,
+        effectsVolume: 0.45
+      }
     };
     try {
       const saved = JSON.parse(window.localStorage.getItem(progressKey) || "null");
@@ -181,6 +235,16 @@
           const index = Number(level);
           if (Number.isInteger(index) && index >= 0 && index < game.levels.length && Number.isFinite(score) && score >= 0) {
             bestScores[index] = Math.floor(score);
+          }
+        }
+      }
+
+      const bestStars = {};
+      if (validSaved.bestStars && typeof validSaved.bestStars === "object" && !Array.isArray(validSaved.bestStars)) {
+        for (const [level, stars] of Object.entries(validSaved.bestStars)) {
+          const index = Number(level);
+          if (Number.isInteger(index) && index >= 0 && index < game.levels.length && Number.isInteger(stars) && stars >= 0 && stars <= 3) {
+            bestStars[index] = stars;
           }
         }
       }
@@ -217,15 +281,29 @@
       const savedBest = Number.isFinite(validSaved.bestScore) && validSaved.bestScore > 0
         ? Math.floor(validSaved.bestScore)
         : defaults.bestScore;
+      const legacyVolume = Number.isFinite(savedSettings?.volume)
+        ? Math.max(0, Math.min(1, savedSettings.volume))
+        : null;
+      const legacySoundEnabled = typeof savedSettings?.soundEnabled === "boolean"
+        ? savedSettings.soundEnabled
+        : true;
       return {
         bestScore: Math.max(legacyBest, savedBest),
         unlockedLevel: Math.min(game.levels.length - 1, completedLevels.length),
         completedLevels,
         bestScores,
+        bestStars,
         achievements: [...achievements],
         settings: {
-          soundEnabled: typeof savedSettings?.soundEnabled === "boolean" ? savedSettings.soundEnabled : defaults.settings.soundEnabled,
-          volume: Number.isFinite(savedSettings?.volume) ? Math.max(0, Math.min(1, savedSettings.volume)) : defaults.settings.volume
+          musicEnabled: typeof savedSettings?.musicEnabled === "boolean" ? savedSettings.musicEnabled : true,
+          effectsEnabled: typeof savedSettings?.effectsEnabled === "boolean" ? savedSettings.effectsEnabled : true,
+          muted: typeof savedSettings?.muted === "boolean" ? savedSettings.muted : !legacySoundEnabled,
+          musicVolume: Number.isFinite(savedSettings?.musicVolume)
+            ? Math.max(0, Math.min(1, savedSettings.musicVolume))
+            : legacyVolume === null ? defaults.settings.musicVolume : legacyVolume * 0.6,
+          effectsVolume: Number.isFinite(savedSettings?.effectsVolume)
+            ? Math.max(0, Math.min(1, savedSettings.effectsVolume))
+            : legacyVolume === null ? defaults.settings.effectsVolume : legacyVolume
         }
       };
     } catch (error) {
@@ -250,6 +328,7 @@
         unlockedLevel: game.unlockedLevel,
         completedLevels: [...completedLevels].sort((a, b) => a - b),
         bestScores: levelBestScores,
+        bestStars: levelBestStars,
         achievements: [...achievements].sort()
       }));
       window.localStorage.setItem(bestScoreKey, String(bestScore));
@@ -500,44 +579,242 @@
   }
 
   function updateSoundControls() {
-    const button = $("menu-sound-button");
-    button.setAttribute("aria-pressed", String(settings.soundEnabled));
-    $("menu-sound-label").textContent = settings.soundEnabled ? "SOUND ON" : "SOUND OFF";
+    const label = settings.muted ? "Unmute all audio" : "Mute all audio";
+    for (const id of ["menu-sound-button", "game-sound-button"]) {
+      const button = $(id);
+      button.setAttribute("aria-pressed", String(settings.muted));
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    }
+    $("menu-sound-label").textContent = settings.muted ? "SOUND OFF" : "SOUND ON";
+    $("game-sound-icon").textContent = settings.muted ? "×" : "♫";
+    const settingsMuteButton = $("settings-mute-button");
+    if (settingsMuteButton) {
+      settingsMuteButton.setAttribute("aria-pressed", String(settings.muted));
+      settingsMuteButton.textContent = settings.muted ? "Unmute all audio" : "Mute all audio";
+    }
   }
 
-  function playSound(type) {
-    if (!settings.soundEnabled || settings.volume <= 0) return;
+  function getAudioContext() {
     const AudioContextType = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextType) return;
-    if (!audioContext) audioContext = new AudioContextType();
+    if (!AudioContextType) return null;
+    if (!audioContext) {
+      audioContext = new AudioContextType();
+      effectsBus = audioContext.createGain();
+      musicBus = audioContext.createGain();
+      effectsBus.connect(audioContext.destination);
+      musicBus.connect(audioContext.destination);
+      effectsBus.gain.value = 0;
+      musicBus.gain.value = 0;
+    }
     if (audioContext.state === "suspended") {
       audioContext.resume().catch((error) => console.warn("Audio could not be resumed.", error));
     }
+    return audioContext;
+  }
 
-    const notes = {
-      click: [520, 0.055],
-      start: [392, 0.14],
-      jump: [440, 0.09],
-      valve: [660, 0.2],
-      fall: [180, 0.22],
-      bead: [580, 0.085],
-      warning: [260, 0.12],
-      complete: [784, 0.34]
-    };
-    const [frequency, duration] = notes[type] || notes.click;
+  function setAudioBusGain(bus, value, now, timeConstant = 0.12) {
+    bus.gain.cancelScheduledValues(now);
+    bus.gain.setTargetAtTime(value, now, timeConstant);
+  }
+
+  function startBackgroundAudio() {
+    if (musicVoices.length || ambienceSource) return;
+    const context = audioContext;
+    const now = context.currentTime;
+    const chords = [
+      [130.81, 164.81, 196, 261.63],
+      [110, 146.83, 164.81, 220],
+      [123.47, 155.56, 185, 246.94],
+      [98, 130.81, 164.81, 196]
+    ];
+    musicChordIndex = 0;
+    musicVoices = chords[musicChordIndex].map((frequency, index) => {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = index === 3 ? "triangle" : "sine";
+      oscillator.frequency.setValueAtTime(frequency, now);
+      gain.gain.setValueAtTime(index === 3 ? 0.006 : 0.012, now);
+      oscillator.connect(gain);
+      gain.connect(musicBus);
+      oscillator.start(now);
+      return { oscillator, gain };
+    });
+
+    const buffer = context.createBuffer(1, Math.floor(context.sampleRate * 2), context.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let index = 0; index < samples.length; index++) {
+      samples[index] = (Math.random() * 2 - 1) * 0.32;
+    }
+    const source = context.createBufferSource();
+    const filter = context.createBiquadFilter();
+    const gain = context.createGain();
+    const lfo = context.createOscillator();
+    const lfoGain = context.createGain();
+    source.buffer = buffer;
+    source.loop = true;
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(340, now);
+    filter.Q.setValueAtTime(0.65, now);
+    gain.gain.setValueAtTime(0.055, now);
+    lfo.type = "sine";
+    lfo.frequency.setValueAtTime(0.12, now);
+    lfoGain.gain.setValueAtTime(110, now);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(musicBus);
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+    source.start(now);
+    lfo.start(now);
+    ambienceSource = source;
+    ambienceNodes = [source, filter, gain, lfo, lfoGain];
+
+    musicTimer = window.setInterval(() => {
+      if (!audioContext || !musicVoices.length) return;
+      musicChordIndex = (musicChordIndex + 1) % chords.length;
+      const chord = chords[musicChordIndex];
+      const chordTime = audioContext.currentTime;
+      musicVoices.forEach((voice, index) => {
+        voice.oscillator.frequency.setTargetAtTime(chord[index], chordTime, 1.8);
+      });
+    }, 8500);
+  }
+
+  function stopBackgroundAudio() {
+    if (musicTimer) {
+      window.clearInterval(musicTimer);
+      musicTimer = 0;
+    }
+    if (!audioContext) return;
+    const stopAt = audioContext.currentTime + (audioContext.state === "running" ? 0.55 : 0);
+    const voices = musicVoices;
+    musicVoices = [];
+    for (const voice of voices) {
+      voice.oscillator.addEventListener("ended", () => {
+        voice.oscillator.disconnect();
+        voice.gain.disconnect();
+      }, { once: true });
+      voice.oscillator.stop(stopAt);
+    }
+    if (ambienceSource) {
+      const source = ambienceSource;
+      const nodes = ambienceNodes;
+      source.addEventListener("ended", () => {
+        nodes.forEach((node) => node.disconnect());
+        if (ambienceNodes === nodes) ambienceNodes = [];
+      }, { once: true });
+      source.stop(stopAt);
+      ambienceSource = null;
+    }
+  }
+
+  function syncAudioScene(fromUserGesture = false) {
+    const musicActive = !settings.muted && settings.musicEnabled && settings.musicVolume > 0;
+    const effectsActive = !settings.muted && settings.effectsEnabled && settings.effectsVolume > 0;
+    if (!audioContext && fromUserGesture && (musicActive || effectsActive)) {
+      getAudioContext();
+    }
+    if (!audioContext) return;
+    if (audioContext.state === "suspended" && fromUserGesture && (musicActive || effectsActive)) {
+      audioContext.resume().catch((error) => console.warn("Audio could not be resumed.", error));
+    }
+    const now = audioContext.currentTime;
+    setAudioBusGain(effectsBus, effectsActive ? settings.effectsVolume : 0, now, 0.05);
+    setAudioBusGain(musicBus, musicActive ? settings.musicVolume : 0, now, musicActive ? 0.35 : 0.12);
+    if (musicActive) startBackgroundAudio();
+    else stopBackgroundAudio();
+  }
+
+  const soundPatterns = {
+    click: [{ frequency: 520, duration: 0.055, level: 0.42 }],
+    select: [{ frequency: 740, endFrequency: 920, duration: 0.095, level: 0.48 }],
+    deselect: [{ frequency: 520, endFrequency: 410, duration: 0.08, level: 0.34 }],
+    start: [
+      { frequency: 392, duration: 0.16, level: 0.46 },
+      { frequency: 523.25, delay: 0.09, duration: 0.2, level: 0.42 }
+    ],
+    jump: [{ frequency: 440, endFrequency: 650, duration: 0.09, level: 0.4 }],
+    valve: [{ frequency: 660, endFrequency: 930, duration: 0.2, waveform: "triangle", level: 0.42 }],
+    gate: [
+      { frequency: 150, endFrequency: 95, duration: 0.2, waveform: "triangle", level: 0.65 },
+      { frequency: 360, endFrequency: 220, delay: 0.07, duration: 0.12, level: 0.28 }
+    ],
+    blocked: [{ frequency: 185, endFrequency: 120, duration: 0.16, waveform: "triangle", level: 0.42 }],
+    fall: [{ frequency: 180, endFrequency: 82, duration: 0.3, waveform: "triangle", level: 0.55 }],
+    bead: [{ frequency: 580, endFrequency: 760, duration: 0.085, level: 0.32 }],
+    match: [
+      { frequency: 523.25, duration: 0.24, level: 0.45 },
+      { frequency: 659.25, delay: 0.045, duration: 0.25, level: 0.42 },
+      { frequency: 783.99, delay: 0.09, duration: 0.3, level: 0.4 }
+    ],
+    refund: [
+      { frequency: 659.25, duration: 0.12, level: 0.4 },
+      { frequency: 880, delay: 0.08, duration: 0.13, level: 0.42 },
+      { frequency: 1174.66, delay: 0.16, duration: 0.2, level: 0.38 }
+    ],
+    warning: [
+      { frequency: 330, duration: 0.14, waveform: "triangle", level: 0.45 },
+      { frequency: 247, delay: 0.17, duration: 0.17, waveform: "triangle", level: 0.42 }
+    ],
+    victory: [
+      { frequency: 523.25, duration: 0.22, level: 0.42 },
+      { frequency: 659.25, delay: 0.17, duration: 0.23, level: 0.42 },
+      { frequency: 783.99, delay: 0.34, duration: 0.26, level: 0.42 },
+      { frequency: 1046.5, delay: 0.53, duration: 0.42, level: 0.44 }
+    ],
+    failure: [
+      { frequency: 392, endFrequency: 360, duration: 0.2, waveform: "triangle", level: 0.4 },
+      { frequency: 330, endFrequency: 300, delay: 0.16, duration: 0.24, waveform: "triangle", level: 0.4 },
+      { frequency: 247, endFrequency: 185, delay: 0.34, duration: 0.36, waveform: "triangle", level: 0.45 }
+    ]
+  };
+
+  function playTone(note) {
     const oscillator = audioContext.createOscillator();
     const gain = audioContext.createGain();
-    const now = audioContext.currentTime;
-    oscillator.type = type === "fall" ? "triangle" : "sine";
-    oscillator.frequency.setValueAtTime(frequency, now);
-    oscillator.frequency.exponentialRampToValueAtTime(Math.max(80, frequency * 1.28), now + duration);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, settings.volume * 0.09), now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    const start = audioContext.currentTime + (note.delay || 0);
+    const end = start + note.duration;
+    oscillator.type = note.waveform || "sine";
+    oscillator.frequency.setValueAtTime(note.frequency, start);
+    if (note.endFrequency) {
+      oscillator.frequency.exponentialRampToValueAtTime(note.endFrequency, end);
+    }
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(note.level * 0.12, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
     oscillator.connect(gain);
-    gain.connect(audioContext.destination);
-    oscillator.start(now);
-    oscillator.stop(now + duration + 0.02);
+    gain.connect(effectsBus);
+    oscillator.addEventListener("ended", () => {
+      oscillator.disconnect();
+      gain.disconnect();
+    }, { once: true });
+    oscillator.start(start);
+    oscillator.stop(end + 0.025);
+  }
+
+  function playSound(type) {
+    const pattern = soundPatterns[type];
+    if (!pattern) {
+      console.warn(`Unknown sound effect: ${type}`);
+      return;
+    }
+    if (settings.muted) return;
+    if (!settings.effectsEnabled || settings.effectsVolume <= 0) {
+      if (settings.musicEnabled && settings.musicVolume > 0) syncAudioScene(true);
+      return;
+    }
+    if (!getAudioContext()) return;
+    syncAudioScene();
+    pattern.forEach(playTone);
+  }
+
+  function toggleMute() {
+    settings.muted = !settings.muted;
+    saveSettings();
+    updateSoundControls();
+    syncAudioScene(true);
+    if (!settings.muted) playSound("click");
   }
 
   function setMenuView(view) {
@@ -566,13 +843,15 @@
         const completed = completedLevels.has(index);
         const unlocked = index === 0 || completedLevels.has(index - 1);
         const score = levelBestScores[index] || 0;
+        const stars = levelBestStars[index] || 0;
+        const starThresholds = level.puzzle.scoring.starThresholds;
         const status = completed ? "COMPLETED" : unlocked ? "READY" : "LOCKED";
         button.className = `level-option${completed ? " is-complete" : ""}${!unlocked ? " is-locked" : ""}`;
         button.disabled = !unlocked;
         button.setAttribute("aria-pressed", String(index === selectedLevelIndex));
         button.setAttribute(
           "aria-label",
-          `Level ${index + 1}, ${level.name}, ${cardDetails[index].difficulty}, ${status.toLowerCase()}, best score ${score ? score.toLocaleString("en-US") : "not set"}`
+          `Level ${index + 1}, ${level.name}, ${cardDetails[index].difficulty}, ${status.toLowerCase()}, best score ${score ? score.toLocaleString("en-US") : "not set"}, best stars ${stars} of 3, 2 star threshold ${starThresholds[1]}, 3 star threshold ${starThresholds[2]}`
         );
         const header = document.createElement("span");
         header.className = "level-card-header";
@@ -598,9 +877,12 @@
         difficulty.textContent = cardDetails[index].difficulty;
         const highScore = document.createElement("span");
         highScore.className = "level-best-score";
-        highScore.textContent = `BEST ${score ? score.toLocaleString("en-US") : "—"}`;
+        highScore.textContent = `BEST ${score ? score.toLocaleString("en-US") : "—"} · ${stars ? `${"★".repeat(stars)}${"☆".repeat(3 - stars)}` : "STARS —"}`;
         details.append(difficulty, highScore);
-        button.append(header, name, description, details);
+        const thresholds = document.createElement("span");
+        thresholds.className = "level-score-thresholds";
+        thresholds.textContent = `2★ ${starThresholds[1].toLocaleString("en-US")} PTS · 3★ ${starThresholds[2].toLocaleString("en-US")} PTS`;
+        button.append(header, name, description, details, thresholds);
         button.addEventListener("click", () => {
           selectedLevelIndex = index;
           playSound("click");
@@ -630,8 +912,10 @@
         ["BEAD", "Click or tap a number bead, then choose a glowing empty slot on an open canal."],
         ["SUM / TARGET", "Column sums update after each move; match each sum to its target chip."],
         ["MOVE / REFUND", "A valid move costs one. A newly exact target refunds one move, once per column."],
+        ["SCORING", "Finishing earns one star. Each channel shows its two- and three-star score thresholds; exact matches, conserved moves, and remaining time build your score."],
         ["OBSTACLES", "Closed gates, silt, and blocked junctions cannot be crossed; blocked attempts cost nothing."],
         ["GUIDANCE", "Level 1 walks through every idea. Later channels offer shorter tips; use FIELD GUIDE to replay."],
+        ["SOUND", "Settings separates music and water ambience from effects, with individual volume and a mute control."],
         ["A / D · SPACE · E", "In classic mode, walk, jump, and turn nearby valves with these keys."],
         ["TOUCH", "Classic mode also includes on-screen movement and action buttons."]
       ];
@@ -667,40 +951,74 @@
       appendPanelHeading("PREFERENCES", "Settings", "Adjust the soundscape for your crossing.");
       const controls = document.createElement("div");
       controls.className = "settings-list";
-      const soundRow = document.createElement("label");
-      soundRow.className = "setting-row";
-      const soundCopy = document.createElement("span");
-      soundCopy.innerHTML = "Sound effects<small>Valves, jumps, and discoveries</small>";
-      const soundCheckbox = document.createElement("input");
-      soundCheckbox.type = "checkbox";
-      soundCheckbox.checked = settings.soundEnabled;
-      soundCheckbox.addEventListener("change", () => {
-        settings.soundEnabled = soundCheckbox.checked;
-        saveSettings();
-        updateSoundControls();
-        if (settings.soundEnabled) playSound("click");
-      });
-      soundRow.append(soundCopy, soundCheckbox);
+      const muteButton = document.createElement("button");
+      muteButton.id = "settings-mute-button";
+      muteButton.type = "button";
+      muteButton.className = "setting-mute-button";
+      muteButton.addEventListener("click", toggleMute);
+      controls.append(muteButton);
 
-      const volumeLabel = document.createElement("label");
-      volumeLabel.className = "setting-row";
-      volumeLabel.htmlFor = "sound-volume";
-      volumeLabel.textContent = `Volume ${Math.round(settings.volume * 100)}%`;
-      const volume = document.createElement("input");
-      volume.id = "sound-volume";
-      volume.className = "volume-control";
-      volume.type = "range";
-      volume.min = "0";
-      volume.max = "1";
-      volume.step = "0.05";
-      volume.value = String(settings.volume);
-      volume.addEventListener("input", () => {
-        settings.volume = Number(volume.value);
-        volumeLabel.textContent = `Volume ${Math.round(settings.volume * 100)}%`;
-        saveSettings();
-      });
-      controls.append(soundRow, volumeLabel, volume);
+      const addAudioToggle = (id, title, description, settingKey) => {
+        const row = document.createElement("label");
+        row.className = "setting-row";
+        const copy = document.createElement("span");
+        copy.append(document.createTextNode(title));
+        const detail = document.createElement("small");
+        detail.textContent = description;
+        copy.append(detail);
+        const checkbox = document.createElement("input");
+        checkbox.id = id;
+        checkbox.type = "checkbox";
+        checkbox.checked = settings[settingKey];
+        checkbox.addEventListener("change", () => {
+          settings[settingKey] = checkbox.checked;
+          saveSettings();
+          updateSoundControls();
+          syncAudioScene(true);
+          playSound("click");
+        });
+        row.append(copy, checkbox);
+        controls.append(row);
+      };
+
+      const addVolumeControl = (id, title, settingKey) => {
+        const group = document.createElement("div");
+        group.className = "setting-volume";
+        const label = document.createElement("label");
+        label.className = "setting-volume-label";
+        label.htmlFor = id;
+        const volume = document.createElement("input");
+        volume.id = id;
+        volume.className = "volume-control";
+        volume.type = "range";
+        volume.min = "0";
+        volume.max = "1";
+        volume.step = "0.01";
+        volume.value = String(settings[settingKey]);
+        const updateLabel = () => {
+          label.textContent = `${title} · ${Math.round(settings[settingKey] * 100)}%`;
+        };
+        updateLabel();
+        volume.addEventListener("input", () => {
+          settings[settingKey] = Number(volume.value);
+          updateLabel();
+          saveSettings();
+          syncAudioScene(true);
+        });
+        group.append(label, volume);
+        controls.append(group);
+      };
+
+      addAudioToggle("music-enabled", "Music & water ambience", "A calm, evolving aqueduct soundscape", "musicEnabled");
+      addVolumeControl("music-volume", "Music volume", "musicVolume");
+      addAudioToggle("effects-enabled", "Gameplay sound effects", "Beads, matches, gates, warnings, and results", "effectsEnabled");
+      addVolumeControl("effects-volume", "Effects volume", "effectsVolume");
+      const note = document.createElement("p");
+      note.className = "audio-note";
+      note.textContent = "Audio begins after your first interaction.";
+      controls.append(note);
       menuDetailPanel.append(controls);
+      updateSoundControls();
       return;
     }
 
@@ -727,6 +1045,7 @@
   function beginSelectedLevel(forceTutorial = false) {
     cancelBeadAnimation();
     if (!game.loadLevel(selectedLevelIndex) || !puzzle.loadLevel(selectedLevelIndex, game.unlockedLevel)) return;
+    celebrationStartedAt = null;
     activeMode = "puzzle";
     syncModeView();
     started = true;
@@ -744,6 +1063,7 @@
   function beginClassicLevel() {
     cancelBeadAnimation();
     if (!game.loadLevel(selectedLevelIndex)) return;
+    celebrationStartedAt = null;
     activeMode = "action";
     syncModeView();
     started = true;
@@ -788,12 +1108,15 @@
     $("play-button").focus();
   }
 
-  function recordLevelCompletion(levelIndex, earnedScore) {
+  function recordLevelCompletion(levelIndex, earnedScore, earnedStars = null) {
     completedLevels.add(levelIndex);
     achievements.add("first-completion");
     achievements.add(`channel-${levelIndex + 1}-complete`);
     if (completedLevels.size === game.levels.length) achievements.add("all-channels-complete");
     levelBestScores[levelIndex] = Math.max(levelBestScores[levelIndex] || 0, Math.floor(earnedScore));
+    if (Number.isInteger(earnedStars)) {
+      levelBestStars[levelIndex] = Math.max(levelBestStars[levelIndex] || 0, earnedStars);
+    }
 
     let highestUnlocked = 0;
     while (highestUnlocked < game.levels.length - 1 && completedLevels.has(highestUnlocked)) highestUnlocked += 1;
@@ -812,8 +1135,22 @@
   }
 
   function recordPuzzleScore() {
+    const levelIndex = puzzle.levelIndex;
+    const previousBestScore = levelBestScores[levelIndex] || 0;
+    const previousBestStars = levelBestStars[levelIndex] || 0;
     runScore += puzzle.score;
-    recordLevelCompletion(puzzle.levelIndex, puzzle.score);
+    recordLevelCompletion(levelIndex, puzzle.score, puzzle.stars);
+    lastPuzzleResult = {
+      score: puzzle.score,
+      stars: puzzle.stars,
+      remainingMoves: puzzle.movesRemaining,
+      completionTime: puzzle.completionTime,
+      scoreBreakdown: { ...puzzle.scoreBreakdown },
+      bestScore: levelBestScores[levelIndex],
+      bestStars: levelBestStars[levelIndex],
+      newBestScore: puzzle.score > previousBestScore,
+      improvedStars: puzzle.stars > previousBestStars
+    };
   }
 
   function syncHud() {
@@ -832,18 +1169,22 @@
     $("pause-button").textContent = paused ? "▶" : "Ⅱ";
   }
 
-  function updatePuzzleDashboard() {
+  function updatePuzzleDashboard(matchedColumns = [], completedGroups = [], movesRefunded = false) {
     const columns = puzzle.getColumnStatus();
     const targetGroups = puzzle.definition.targetGroups || [];
+    const newlyMatched = new Set(matchedColumns);
     $("puzzle-moves").textContent = String(puzzle.movesRemaining).padStart(2, "0");
     $("puzzle-timer").textContent = formatClock(puzzle.displayedSeconds);
     $("puzzle-score").textContent = puzzle.score.toLocaleString("en-US").padStart(5, "0");
     const allBalanced = columns.every(({ balanced }) => balanced);
     $("ledger-status").textContent = allBalanced ? "LEDGER BALANCED" : "LEDGER OPEN";
     $("ledger-status").classList.toggle("is-balanced", allBalanced);
+    $("ledger-status").classList.toggle("just-locked", allBalanced && matchedColumns.length > 0);
+    if (matchedColumns.length) playVisualEffect($("puzzle-score"), "score-pop");
+    if (movesRefunded) playVisualEffect($("move-metric"), "move-refund");
     const targetChips = columns.map(({ target, balanced }, index) => {
       const chip = document.createElement("span");
-      chip.className = `sum-chip${balanced ? " is-matched" : ""}`;
+      chip.className = `sum-chip${balanced ? " is-matched" : ""}${newlyMatched.has(index) ? " just-balanced" : ""}`;
       chip.textContent = String(target);
       chip.setAttribute("aria-label", `${puzzle.definition.columnNames[index]} target ${target}`);
       return chip;
@@ -862,7 +1203,7 @@
     $("puzzle-targets").replaceChildren(...(targetGroups.length ? groupedTargets : targetChips));
     $("puzzle-sums").replaceChildren(...columns.map(({ sum, target, balanced }, index) => {
       const chip = document.createElement("span");
-      chip.className = `sum-chip ${balanced ? "is-matched" : "is-mismatched"}`;
+      chip.className = `sum-chip ${balanced ? "is-matched" : "is-mismatched"}${newlyMatched.has(index) ? " just-balanced" : ""}`;
       chip.textContent = String(sum);
       chip.setAttribute("aria-label", `${puzzle.definition.columnNames[index]} sum ${sum}, target ${target}`);
       return chip;
@@ -872,7 +1213,8 @@
     progressContainer.hidden = !groupProgress.length;
     progressContainer.replaceChildren(...groupProgress.map((group) => {
       const item = document.createElement("div");
-      item.className = `target-group-progress-item${group.complete ? " is-complete" : ""}`;
+      item.className = `target-group-progress-item${group.complete ? " is-complete" : ""}${completedGroups.includes(group.name) ? " just-completed" : ""}`;
+      item.dataset.targetGroup = group.name;
       item.setAttribute("role", "group");
       item.setAttribute("aria-label", `${group.name} channel: ${group.balanced} of ${group.total} targets balanced`);
       const label = document.createElement("span");
@@ -894,6 +1236,13 @@
       return item;
     }));
     updateBudgetIndicators();
+  }
+
+  function playVisualEffect(element, className) {
+    if (!element) return;
+    element.classList.remove(className);
+    void element.offsetWidth;
+    element.classList.add(className);
   }
 
   function getTargetGroupProgress(columns = puzzle.getColumnStatus()) {
@@ -921,13 +1270,15 @@
     return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
-  function renderPuzzleBoard(focusCell = null) {
+  function renderPuzzleBoard(focusCell = null, matchedColumns = [], noMatchCell = null) {
     const reachable = puzzle.getReachableCells();
     const selected = puzzle.getSelectedBead();
     const columns = puzzle.getColumnStatus();
+    const newlyMatched = new Set(matchedColumns);
     const fragment = document.createDocumentFragment();
     confluenceBoard.style.setProperty("--column-count", String(puzzle.columns));
     confluenceBoard.style.setProperty("--row-count", String(puzzle.rows));
+    confluenceBoard.classList.toggle("ledger-completed", puzzle.status === "complete");
     const spacer = document.createElement("span");
     spacer.className = "board-spacer";
     spacer.setAttribute("aria-hidden", "true");
@@ -939,6 +1290,7 @@
       heading.style.gridColumn = String(column + 2);
       heading.style.gridRow = "1";
       heading.classList.add(columns[column].balanced ? "is-balanced" : "is-mismatched");
+      if (newlyMatched.has(column)) heading.classList.add("just-balanced");
       const label = document.createElement("span");
       label.textContent = name;
       const total = document.createElement("strong");
@@ -968,6 +1320,8 @@
         cell.dataset.row = String(row);
         cell.dataset.column = String(column);
         if (columns[column].balanced) cell.classList.add("balanced-column");
+        if (newlyMatched.has(column)) cell.classList.add("just-balanced");
+        if (noMatchCell && row === noMatchCell.row && column === noMatchCell.column) cell.classList.add("move-no-match");
         const obstacles = puzzle.getObstaclesAt(row, column);
         if (obstacles.some((obstacle) => obstacle.connection === "south" || obstacle.type === "blocked-junction")) {
           cell.classList.add("blocked-junction-cell");
@@ -981,6 +1335,18 @@
           junction.className = "junction-dot";
           junction.setAttribute("aria-hidden", "true");
           cell.append(junction);
+        }
+        const current = document.createElement("span");
+        current.className = "canal-current";
+        current.setAttribute("aria-hidden", "true");
+        current.style.animationDelay = `${-((row * 3 + column * 5) % 9) * 0.31}s`;
+        cell.append(current);
+        if ((row + column) % 3 === 0) {
+          const ripple = document.createElement("span");
+          ripple.className = "canal-ripple";
+          ripple.setAttribute("aria-hidden", "true");
+          ripple.style.animationDelay = `${-((row * 5 + column * 7) % 11) * 0.37}s`;
+          cell.append(ripple);
         }
         if (reachable.has(key)) cell.classList.add("reachable");
         const beadId = puzzle.cells[row][column];
@@ -1028,22 +1394,41 @@
           : "Select a bead, then choose an open canal slot.";
         $("puzzle-feedback").classList.remove("is-warning");
         $("puzzle-feedback").classList.remove("is-success");
+        $("puzzle-feedback").classList.remove("is-mismatch", "is-refund", "is-blocked");
         const bead = puzzle.beads.get(event.beadId);
         renderPuzzleBoard({ row: bead.row, column: bead.column });
-        playSound("click");
+        playSound(event.type === "selected" ? "select" : "deselect");
       } else if (event.type === "blocked" || event.type === "hint") {
         $("puzzle-feedback").textContent = event.message;
         $("puzzle-feedback").classList.remove("is-success");
+        $("puzzle-feedback").classList.remove("is-mismatch", "is-refund");
         $("puzzle-feedback").classList.add("is-warning");
-        playSound("click");
+        $("puzzle-feedback").classList.toggle("is-blocked", event.type === "blocked");
+        if (event.type === "blocked") {
+          const blockedCell = confluenceBoard.querySelector(`[data-row="${event.row}"][data-column="${event.column}"]`);
+          playVisualEffect(blockedCell, "blocked-attempt");
+          playVisualEffect($("puzzle-feedback"), "blocked-feedback");
+          const floodgateBlocksRoute = puzzle.getObstaclesAt(event.row, event.column)
+            .some((obstacle) => obstacle.type === "floodgate");
+          playSound(floodgateBlocksRoute ? "gate" : "blocked");
+        } else {
+          playSound("click");
+        }
       } else if (event.type === "moved") {
         const matchedNames = event.matchedColumns.map((column) => puzzle.definition.columnNames[column]);
         const refundNames = event.refundedColumns.map((column) => puzzle.definition.columnNames[column]);
         const allBalanced = event.columnStatus.every(({ balanced }) => balanced);
         const groupProgress = getTargetGroupProgress(event.columnStatus);
+        const previousGroups = new Map([...$("target-group-progress").children].map((item) => [
+          item.dataset.targetGroup,
+          item.classList.contains("is-complete")
+        ]));
+        const completedGroups = groupProgress
+          .filter(({ name, complete }) => complete && !previousGroups.get(name))
+          .map(({ name }) => name);
         const matchMessage = matchedNames.length
           ? `Exact match! ${matchedNames.join(", ")} balanced.`
-          : "Bead moved. Keep balancing the columns.";
+          : "Bead moved. No new targets balanced yet.";
         const groupMessage = groupProgress.length
           ? ` ${groupProgress.map(({ name, balanced, total }) => `${name} ${balanced}/${total}`).join(" · ")} targets.`
           : "";
@@ -1053,19 +1438,27 @@
           : "";
         $("puzzle-feedback").textContent = `${matchMessage}${refundMessage}${groupMessage}${completionMessage}`;
         $("puzzle-feedback").classList.remove("is-warning");
+        $("puzzle-feedback").classList.remove("is-mismatch", "is-refund", "is-blocked");
         $("puzzle-feedback").classList.toggle("is-success", matchedNames.length > 0 || allBalanced);
+        $("puzzle-feedback").classList.toggle("is-mismatch", !matchedNames.length && !allBalanced);
+        $("puzzle-feedback").classList.toggle("is-refund", refundNames.length > 0);
+        if (refundNames.length) playVisualEffect($("puzzle-feedback"), "refund-feedback");
+        else if (matchedNames.length) playVisualEffect($("puzzle-feedback"), "exact-feedback");
+        else playVisualEffect($("puzzle-feedback"), "incorrect-feedback");
         const route = event.path.map(({ row, column }) => {
           const cell = confluenceBoard.querySelector(`[data-row="${row}"][data-column="${column}"]`);
           if (!cell) return null;
           const rect = cell.getBoundingClientRect();
           return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
         }).filter(Boolean);
-        renderPuzzleBoard(event.to);
+        renderPuzzleBoard(event.to, event.matchedColumns, !matchedNames.length && !allBalanced ? event.to : null);
         const destination = confluenceBoard.querySelector(`[data-row="${event.to.row}"][data-column="${event.to.column}"] .bead-counter`);
         animateBeadAlongRoute(destination, route);
-        updatePuzzleDashboard();
+        updatePuzzleDashboard(event.matchedColumns, completedGroups, refundNames.length > 0);
         valveCount.textContent = `${String(puzzle.movesRemaining).padStart(2, "0")} / ${String(puzzle.definition.moveLimit).padStart(2, "0")}`;
-        playSound("bead");
+        if (matchedNames.length) playSound("match");
+        else playSound("bead");
+        if (refundNames.length) playSound("refund");
       } else if (event.type === "timer") {
         $("puzzle-timer").textContent = formatClock(event.seconds);
         updateBudgetIndicators();
@@ -1073,19 +1466,18 @@
       } else if (event.type === "complete") {
         showPuzzleOutcome("complete", () => {
           recordPuzzleScore();
-          updatePuzzleDashboard();
-          playSound("complete");
+          playSound("victory");
         });
       } else if (event.type === "failed") {
         $("ledger-status").textContent = "LEDGER UNSETTLED";
-        playSound("fall");
+        playSound("failure");
         showPuzzleOutcome("failed");
       }
     }
   }
 
   function animateBeadAlongRoute(bead, route) {
-    if (!bead || typeof bead.animate !== "function" || route.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!bead || typeof bead.animate !== "function" || route.length < 2 || motionPreference.matches) return;
     const destination = bead.getBoundingClientRect();
     const destinationPoint = { x: destination.left + destination.width / 2, y: destination.top + destination.height / 2 };
     const keyframes = route.map((point, index) => ({
@@ -1094,13 +1486,13 @@
       easing: "ease-in-out"
     }));
     const animation = bead.animate(keyframes, {
-      duration: Math.min(850, Math.max(220, (route.length - 1) * 110)),
+      duration: Math.min(520, Math.max(160, (route.length - 1) * 70)),
       fill: "none"
     });
-    beadMoveAnimation = animation;
+    beadMoveAnimations.add(animation);
     const finish = () => {
-      if (beadMoveAnimation !== animation) return;
-      beadMoveAnimation = null;
+      if (!beadMoveAnimations.delete(animation)) return;
+      if (beadMoveAnimations.size) return;
       const outcome = queuedPuzzleOutcome;
       queuedPuzzleOutcome = null;
       if (outcome) outcome();
@@ -1114,18 +1506,19 @@
       if (beforeReveal) beforeReveal();
       showOverlay(kind);
     };
-    if (beadMoveAnimation) queuedPuzzleOutcome = reveal;
+    if (beadMoveAnimations.size) queuedPuzzleOutcome = reveal;
     else reveal();
   }
 
   function cancelBeadAnimation() {
     queuedPuzzleOutcome = null;
-    const animation = beadMoveAnimation;
-    beadMoveAnimation = null;
-    if (!animation) return;
-    animation.onfinish = null;
-    animation.oncancel = null;
-    animation.cancel();
+    const animations = [...beadMoveAnimations];
+    beadMoveAnimations.clear();
+    for (const animation of animations) {
+      animation.onfinish = null;
+      animation.oncancel = null;
+      animation.cancel();
+    }
   }
 
   function readInput() {
@@ -1146,7 +1539,7 @@
     const elapsed = previousTime ? Math.max(0, (time - previousTime) / 1000) : 0;
     const dt = Math.min(elapsed, 0.05);
     previousTime = time;
-    animationTime += dt;
+    if (!motionPreference.matches) animationTime += dt;
     if (started && !paused && !tutorialOpen && overlay.hidden) {
       if (activeMode === "puzzle") {
         handlePuzzleEvents(puzzle.update(elapsed));
@@ -1164,8 +1557,9 @@
               lastContext = contextText.textContent;
               playSound("valve");
             } else if (event.type === "complete") {
+              celebrationStartedAt = animationTime;
               recordLevelScore();
-              playSound("complete");
+              playSound("victory");
               showOverlay("complete");
             }
           }
@@ -1200,8 +1594,7 @@
     const width = menuCanvas.width / menuPixelRatio;
     const height = menuCanvas.height / menuPixelRatio;
     if (!width || !height) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const seconds = reducedMotion ? 0 : time / 1000;
+    const seconds = motionPreference.matches ? 0 : time / 1000;
     const unit = Math.max(.58, Math.min(width / 960, height / 540));
     menuCtx.setTransform(menuPixelRatio, 0, 0, menuPixelRatio, 0, 0);
 
@@ -1349,6 +1742,7 @@
     drawBackdrop();
     drawIllustratedScene();
     drawWater();
+    drawEnvironmentalParticles();
     drawPlatforms();
     drawGate();
     drawValves();
@@ -1658,6 +2052,12 @@
 
   function drawBackgroundFloodgate(gate) {
     const { x, y, scale } = gate;
+    const opening = game.status === "complete" && celebrationStartedAt !== null
+      ? Math.min(1, Math.max(0, (animationTime - celebrationStartedAt) / 0.9))
+      : 0;
+    const lift = opening > 0
+      ? (1 - (1 - opening) * (1 - opening) * (1 - opening)) * 24
+      : Math.sin(animationTime * 2 + x * 0.02) * 0.7;
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(scale, scale);
@@ -1666,6 +2066,8 @@
     ctx.fillStyle = "#a99a74";
     ctx.fillRect(0, 3, 8, 90);
     ctx.fillRect(44, 3, 8, 90);
+    ctx.save();
+    ctx.translate(0, -lift);
     ctx.fillStyle = "#68513a";
     ctx.fillRect(8, 18, 36, 67);
     ctx.fillStyle = "#4c3a2c";
@@ -1687,7 +2089,8 @@
     ctx.lineTo(44, 85);
     ctx.stroke();
     ctx.setLineDash([]);
-    drawWheel(49, 18, 9, animationTime * .15);
+    ctx.restore();
+    drawWheel(49, 18, 9, animationTime * .15 + opening * Math.PI * 1.6);
     ctx.restore();
   }
 
@@ -1743,6 +2146,37 @@
       ctx.fillRect(pool.x, top - 4, pool.width, 22);
       ctx.strokeStyle = "rgba(192, 239, 213, .78)";
       ctx.beginPath(); ctx.moveTo(pool.x + 5, top + 2); ctx.lineTo(pool.x + pool.width - 6, top + 2); ctx.stroke();
+      drawWaterRipples(pool, top);
+    }
+  }
+
+  function drawWaterRipples(pool, top) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pool.x, top - 4, pool.width, 22);
+    ctx.clip();
+    for (let ripple = 0; ripple < 3; ripple++) {
+      const progress = (animationTime * 0.38 + ripple / 3) % 1;
+      const x = pool.x + ((animationTime * (7 + ripple * 2) + ripple * 23) % pool.width);
+      ctx.globalAlpha = (1 - progress) * 0.42;
+      ctx.strokeStyle = "#d9f4d8";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(x, top + 4 + ripple * 4, 3 + progress * 13, 1 + progress * 2, 0, Math.PI, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawEnvironmentalParticles() {
+    for (let particle = 0; particle < 18; particle++) {
+      const x = (animationTime * (3 + particle % 4) + particle * 71) % 980 - 10;
+      const y = 90 + (particle * 67) % 310 - animationTime * (1 + particle % 3) % 55;
+      const opacity = 0.12 + ((Math.sin(animationTime * 1.4 + particle) + 1) * 0.08);
+      ctx.fillStyle = `rgba(255, 242, 205, ${opacity})`;
+      ctx.beginPath();
+      ctx.arc(x, y, particle % 5 === 0 ? 1.7 : 1, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -1980,7 +2414,6 @@
       window.clearTimeout(suppressClickTimer);
       return;
     }
-    if (beadMoveAnimation) return;
     const obstacleMarker = event.target.closest(".canal-obstacle-marker");
     if (obstacleMarker) {
       const obstacle = puzzle.obstacles.find(({ id }) => id === obstacleMarker.dataset.obstacleId);
@@ -1988,7 +2421,10 @@
         $("puzzle-feedback").textContent = obstacle.description;
         $("puzzle-feedback").classList.remove("is-success");
         $("puzzle-feedback").classList.add("is-warning");
-        playSound("click");
+        $("puzzle-feedback").classList.add("is-blocked");
+        playVisualEffect(obstacleMarker, "obstacle-warning");
+        playVisualEffect($("puzzle-feedback"), "blocked-feedback");
+        playSound(obstacle.type === "floodgate" ? "gate" : "blocked");
       }
       return;
     }
@@ -1998,7 +2434,7 @@
   });
 
   confluenceBoard.addEventListener("pointerdown", (event) => {
-    if (tutorialOpen || activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation || event.button !== 0 || event.isPrimary === false) return;
+    if (tutorialOpen || activeMode !== "puzzle" || puzzle.status !== "playing" || event.button !== 0 || event.isPrimary === false) return;
     const cell = event.target.closest(".canal-cell");
     if (!cell) return;
     const row = Number(cell.dataset.row);
@@ -2012,7 +2448,7 @@
     const drag = dragPointer;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragPointer = null;
-    if (tutorialOpen || activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation) return;
+    if (tutorialOpen || activeMode !== "puzzle" || puzzle.status !== "playing") return;
     if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 12) return;
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".canal-cell");
     if (!target || !confluenceBoard.contains(target)) return;
@@ -2121,6 +2557,7 @@
     playSound("click");
   });
   $("pause-button").addEventListener("click", togglePause);
+  $("game-sound-button").addEventListener("click", toggleMute);
   $("return-menu-button").addEventListener("click", returnToMainMenu);
   $("tutorial-button").addEventListener("click", () => {
     showTutorial(true);
@@ -2159,10 +2596,7 @@
     setMenuView("settings");
   });
   $("menu-sound-button").addEventListener("click", () => {
-    settings.soundEnabled = !settings.soundEnabled;
-    saveSettings();
-    updateSoundControls();
-    if (settings.soundEnabled) playSound("click");
+    toggleMute();
   });
 
   const observer = new ResizeObserver(resizeCanvas);
