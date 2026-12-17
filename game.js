@@ -31,14 +31,24 @@
   let suppressClickTimer = 0;
   let deathsAtLevelStart = 0;
   let runScore = 0;
+  let tutorialOpen = false;
+  let tutorialSteps = [];
+  let tutorialStepIndex = 0;
+  let tutorialDemoRoute = null;
+  let tutorialDemoAnimation = null;
   let audioContext = null;
   let storageWarningShown = false;
   const settings = { soundEnabled: true, volume: 0.45 };
   const bestScoreKey = "braided-delta-best-score";
   const unlockedLevelKey = "braided-delta-unlocked-level";
+  const progressKey = "braided-delta-progress";
   const settingsKey = "braided-delta-settings";
+  const tutorialSeenKey = "braided-delta-tutorial-seen";
   const savedProgress = readSavedProgress();
   let bestScore = savedProgress.bestScore;
+  let levelBestScores = { ...savedProgress.bestScores };
+  const completedLevels = new Set(savedProgress.completedLevels);
+  const achievements = new Set(savedProgress.achievements);
   game.unlockedLevel = Math.max(game.unlockedLevel, savedProgress.unlockedLevel);
   puzzle.unlockedLevel = game.unlockedLevel;
   settings.soundEnabled = savedProgress.settings.soundEnabled;
@@ -56,6 +66,12 @@
   const overlayButton = $("overlay-button");
   const overlayMenuButton = $("overlay-menu-button");
   const menuDetailPanel = $("menu-detail-panel");
+  const tutorialPanel = $("tutorial-panel");
+  const tutorialTitle = $("tutorial-title");
+  const tutorialDescription = $("tutorial-description");
+  const tutorialStepCount = $("tutorial-step-count");
+  const tutorialExample = $("tutorial-example");
+  const tutorialNextButton = $("tutorial-next");
 
   function resizeCanvas() {
     const rect = canvas.getBoundingClientRect();
@@ -130,6 +146,7 @@
           paused = false;
           overlay.hidden = true;
           syncHud();
+          if (activeMode === "puzzle" && !hasSeenTutorial(selectedLevelIndex)) showTutorial();
         } else {
           returnToMainMenu();
         }
@@ -143,15 +160,69 @@
     const defaults = {
       bestScore: 0,
       unlockedLevel: 0,
+      completedLevels: [],
+      bestScores: {},
+      achievements: [],
       settings: { soundEnabled: true, volume: 0.45 }
     };
     try {
+      const saved = JSON.parse(window.localStorage.getItem(progressKey) || "null");
       const best = Number(window.localStorage.getItem(bestScoreKey));
-      const unlocked = Number(window.localStorage.getItem(unlockedLevelKey));
+      const legacyUnlocked = Number(window.localStorage.getItem(unlockedLevelKey));
       const savedSettings = JSON.parse(window.localStorage.getItem(settingsKey) || "null");
+      const validSaved = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+      if (saved !== null && validSaved !== saved) {
+        console.warn("Saved progression is invalid; migrating the available legacy progress.");
+      }
+
+      const bestScores = {};
+      if (validSaved.bestScores && typeof validSaved.bestScores === "object" && !Array.isArray(validSaved.bestScores)) {
+        for (const [level, score] of Object.entries(validSaved.bestScores)) {
+          const index = Number(level);
+          if (Number.isInteger(index) && index >= 0 && index < game.levels.length && Number.isFinite(score) && score >= 0) {
+            bestScores[index] = Math.floor(score);
+          }
+        }
+      }
+
+      const storedCompleted = Array.isArray(validSaved.completedLevels)
+        ? validSaved.completedLevels.filter((index) => Number.isInteger(index) && index >= 0 && index < game.levels.length)
+        : [];
+      const savedUnlock = Number.isInteger(validSaved.unlockedLevel)
+        ? validSaved.unlockedLevel
+        : Number.isInteger(legacyUnlocked) ? legacyUnlocked : 0;
+      const requestedUnlock = Math.max(0, Math.min(game.levels.length - 1, savedUnlock));
+      const completedSet = new Set(storedCompleted);
+      if (!completedSet.size && requestedUnlock > 0) {
+        for (let index = 0; index < Math.min(requestedUnlock, game.levels.length); index++) completedSet.add(index);
+      }
+      const completedLevels = [];
+      for (let index = 0; index < game.levels.length && completedSet.has(index); index++) {
+        completedLevels.push(index);
+      }
+      const knownAchievements = new Set([
+        "first-completion",
+        "all-channels-complete",
+        ...game.levels.map((_, index) => `channel-${index + 1}-complete`)
+      ]);
+      const achievements = new Set(
+        Array.isArray(validSaved.achievements)
+          ? validSaved.achievements.filter((achievement) => knownAchievements.has(achievement))
+          : []
+      );
+      completedLevels.forEach((index) => achievements.add(`channel-${index + 1}-complete`));
+      if (completedLevels.length) achievements.add("first-completion");
+      if (completedLevels.length === game.levels.length) achievements.add("all-channels-complete");
+      const legacyBest = Number.isFinite(best) && best > 0 ? Math.floor(best) : defaults.bestScore;
+      const savedBest = Number.isFinite(validSaved.bestScore) && validSaved.bestScore > 0
+        ? Math.floor(validSaved.bestScore)
+        : defaults.bestScore;
       return {
-        bestScore: Number.isFinite(best) && best > 0 ? Math.floor(best) : defaults.bestScore,
-        unlockedLevel: Number.isInteger(unlocked) ? Math.max(0, Math.min(game.levels.length - 1, unlocked)) : 0,
+        bestScore: Math.max(legacyBest, savedBest),
+        unlockedLevel: Math.min(game.levels.length - 1, completedLevels.length),
+        completedLevels,
+        bestScores,
+        achievements: [...achievements],
         settings: {
           soundEnabled: typeof savedSettings?.soundEnabled === "boolean" ? savedSettings.soundEnabled : defaults.settings.soundEnabled,
           volume: Number.isFinite(savedSettings?.volume) ? Math.max(0, Math.min(1, savedSettings.volume)) : defaults.settings.volume
@@ -173,11 +244,246 @@
 
   function saveProgress() {
     try {
+      window.localStorage.setItem(progressKey, JSON.stringify({
+        version: 1,
+        bestScore,
+        unlockedLevel: game.unlockedLevel,
+        completedLevels: [...completedLevels].sort((a, b) => a - b),
+        bestScores: levelBestScores,
+        achievements: [...achievements].sort()
+      }));
       window.localStorage.setItem(bestScoreKey, String(bestScore));
       window.localStorage.setItem(unlockedLevelKey, String(game.unlockedLevel));
     } catch (error) {
       warnStorageOnce("Could not save score or level progress.", error);
     }
+  }
+
+  function readTutorialHistory() {
+    try {
+      const history = JSON.parse(window.localStorage.getItem(tutorialSeenKey) || "[]");
+      if (!Array.isArray(history) || history.some((index) => !Number.isInteger(index))) {
+        console.warn("Saved tutorial progress is invalid; showing the guide again.");
+        return [];
+      }
+      return history;
+    } catch (error) {
+      warnStorageOnce("Could not read tutorial progress; showing the guide again.", error);
+      return [];
+    }
+  }
+
+  function hasSeenTutorial(levelIndex) {
+    return readTutorialHistory().includes(levelIndex);
+  }
+
+  function markTutorialSeen(levelIndex) {
+    const history = new Set(readTutorialHistory());
+    history.add(levelIndex);
+    try {
+      window.localStorage.setItem(tutorialSeenKey, JSON.stringify([...history]));
+    } catch (error) {
+      warnStorageOnce("Could not save tutorial progress.", error);
+    }
+  }
+
+  function getTutorialSteps(levelIndex) {
+    const beginner = [
+      {
+        focus: "bead",
+        title: "Choose a number bead",
+        description: "Each colored bead carries the number printed on it. Select a bead to see where it can travel."
+      },
+      {
+        focus: "route",
+        demo: true,
+        title: "Follow an open canal",
+        description: "Move a bead to an empty, reachable slot. The glowing route shows the legal path; tracks connect only at open junctions."
+      },
+      {
+        focus: "sums",
+        title: "Read the column sums",
+        description: "The column totals add the values of every bead in that column. They update as soon as a bead moves."
+      },
+      {
+        focus: "targets",
+        title: "Match each target",
+        description: "The target chips show the required total for each column. A green glow means that column matches exactly."
+      },
+      {
+        focus: "moves",
+        title: "Spend moves, earn refunds",
+        description: "A valid move costs one move. When a column becomes an exact match for the first time, it refunds one move; that column can refund only once.",
+        example: "VALID MOVE  −1     NEW EXACT MATCH  +1 ONCE"
+      },
+      {
+        focus: "obstacle",
+        title: "A closed floodgate blocks the way",
+        description: "This gate closes its canal connection. Choose a different open route; blocked attempts do not spend a move."
+      }
+    ];
+    if (levelIndex === 0) return beginner;
+    if (levelIndex === 1) {
+      return [
+        { focus: "bead", title: "Select a bead", description: "Choose a bead, then follow one of the highlighted open routes." },
+        { focus: "targets", title: "Balance both channel braids", description: "Compare each live column sum with its target. A green column is an exact match." },
+        { focus: "moves", title: "Watch your move budget", description: "Each valid move costs one. A newly matched column refunds one move once." },
+        { focus: "obstacle", title: "Check gates and junctions", description: "A marked gate or blocked junction cannot be crossed. Plan along the remaining open canals." }
+      ];
+    }
+    if (levelIndex === 2) {
+      return [
+        { focus: "route", demo: true, title: "Trace the connected route", description: "Select a bead to reveal reachable slots. Track changes are possible only through open junctions." },
+        { focus: "sums", title: "Keep checking the ledger", description: "Current column sums update after every move; compare them with the targets above." },
+        { focus: "obstacle", title: "Plan around restrictions", description: "Floodgates, silt, and blocked junctions close specific connections. Find another open path before spending a move." }
+      ];
+    }
+    return [
+      { focus: "moves", title: "Plan each move", description: "A move spends one from your budget. A newly matched target refunds one, once per column." },
+      { focus: "obstacle", title: "Read the waterways", description: "Open junctions connect tracks. Gates, silt, and blocked junctions do not; use the highlighted legal routes." }
+    ];
+  }
+
+  function findTutorialDemoRoute() {
+    const previousSelection = puzzle.selectedBeadId;
+    const beads = [...puzzle.beads.values()];
+    let demo = null;
+    for (const bead of beads) {
+      puzzle.selectedBeadId = bead.id;
+      const reachable = puzzle.getReachableCells();
+      const candidates = [...reachable].map((key) => {
+        const [row, column] = key.split(":").map(Number);
+        const path = puzzle.getReachablePath(row, column);
+        return { row, column, path };
+      }).filter(({ path }) => path);
+      candidates.sort((a, b) => {
+        const aAdjacent = a.row === bead.row && Math.abs(a.column - bead.column) === 1 ? 0 : 1;
+        const bAdjacent = b.row === bead.row && Math.abs(b.column - bead.column) === 1 ? 0 : 1;
+        return aAdjacent - bAdjacent || a.path.length - b.path.length;
+      });
+      if (candidates.length) {
+        const destination = candidates[0];
+        demo = {
+          beadId: bead.id,
+          path: destination.path,
+          destination: { row: destination.row, column: destination.column }
+        };
+        break;
+      }
+    }
+    puzzle.selectedBeadId = previousSelection;
+    return demo;
+  }
+
+  function getTutorialFocusElement(focus) {
+    if (focus === "bead") return confluenceBoard.querySelector(".bead-counter")?.closest(".canal-cell");
+    if (focus === "route") {
+      const destination = tutorialDemoRoute?.destination;
+      return destination
+        ? confluenceBoard.querySelector(`[data-row="${destination.row}"][data-column="${destination.column}"]`)
+        : confluenceBoard.querySelector(".canal-cell.reachable");
+    }
+    if (focus === "sums") return $("puzzle-sums");
+    if (focus === "targets") return $("puzzle-targets");
+    if (focus === "moves") return $("move-metric");
+    if (focus === "obstacle") {
+      return confluenceBoard.querySelector(".obstacle-floodgate, .obstacle-blocked-junction, .obstacle-silt, .obstacle-restricted")
+        ?.closest(".canal-cell");
+    }
+    return null;
+  }
+
+  function clearTutorialEffects() {
+    document.querySelectorAll(".tutorial-spotlight, .tutorial-demo-source").forEach((element) => {
+      element.classList.remove("tutorial-spotlight", "tutorial-demo-source");
+    });
+    if (tutorialDemoAnimation) {
+      tutorialDemoAnimation.cancel();
+      tutorialDemoAnimation = null;
+    }
+  }
+
+  function playTutorialDemo() {
+    if (tutorialDemoAnimation) {
+      tutorialDemoAnimation.cancel();
+      tutorialDemoAnimation = null;
+    }
+    if (!tutorialDemoRoute || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const bead = puzzle.beads.get(tutorialDemoRoute.beadId);
+    const source = bead && confluenceBoard.querySelector(
+      `[data-row="${bead.row}"][data-column="${bead.column}"] .bead-counter`
+    );
+    if (!source) return;
+    source.classList.add("tutorial-demo-source");
+    const sourceRect = source.getBoundingClientRect();
+    const sourceCenter = {
+      x: sourceRect.left + sourceRect.width / 2,
+      y: sourceRect.top + sourceRect.height / 2
+    };
+    const points = tutorialDemoRoute.path.map(({ row, column }) => {
+      const cell = confluenceBoard.querySelector(`[data-row="${row}"][data-column="${column}"]`);
+      if (!cell) return null;
+      const rect = cell.getBoundingClientRect();
+      return {
+        x: rect.left + rect.width / 2 - sourceCenter.x,
+        y: rect.top + rect.height / 2 - sourceCenter.y
+      };
+    }).filter(Boolean);
+    if (points.length < 2) return;
+    const returningPoints = points.slice(0, -1).reverse();
+    const route = points.concat(returningPoints);
+    const frames = route.map((point, index) => ({
+      transform: `translate(${point.x}px, ${point.y}px)`,
+      offset: index / (route.length - 1)
+    }));
+    tutorialDemoAnimation = source.animate(frames, {
+      duration: Math.max(1000, (route.length - 1) * 430),
+      iterations: Infinity,
+      easing: "ease-in-out"
+    });
+  }
+
+  function renderTutorialStep() {
+    clearTutorialEffects();
+    const step = tutorialSteps[tutorialStepIndex];
+    if (!step) return;
+    tutorialStepCount.textContent = `FIELD GUIDE  ·  ${tutorialStepIndex + 1} / ${tutorialSteps.length}`;
+    tutorialTitle.textContent = step.title;
+    tutorialDescription.textContent = step.description;
+    tutorialExample.hidden = !step.example;
+    tutorialExample.textContent = step.example || "";
+    $("tutorial-back").disabled = tutorialStepIndex === 0;
+    $("tutorial-replay").hidden = !step.demo;
+    tutorialNextButton.textContent = tutorialStepIndex === tutorialSteps.length - 1 ? "Let's play" : "Next →";
+    const target = getTutorialFocusElement(step.focus);
+    target?.classList.add("tutorial-spotlight");
+    if (step.demo) playTutorialDemo();
+  }
+
+  function showTutorial(force = false) {
+    if (!started || activeMode !== "puzzle" || puzzle.status !== "playing") return;
+    if (!force && hasSeenTutorial(puzzle.levelIndex)) return;
+    clearTutorialEffects();
+    tutorialSteps = getTutorialSteps(puzzle.levelIndex);
+    tutorialStepIndex = 0;
+    tutorialDemoRoute = findTutorialDemoRoute();
+    tutorialOpen = true;
+    tutorialPanel.hidden = false;
+    confluenceBoard.inert = true;
+    $("tutorial-button").setAttribute("aria-expanded", "true");
+    renderTutorialStep();
+    tutorialNextButton.focus();
+  }
+
+  function closeTutorial(markSeen = true) {
+    if (!tutorialOpen) return;
+    if (markSeen) markTutorialSeen(puzzle.levelIndex);
+    clearTutorialEffects();
+    tutorialOpen = false;
+    tutorialPanel.hidden = true;
+    confluenceBoard.inert = false;
+    $("tutorial-button").setAttribute("aria-expanded", "false");
+    $("tutorial-button").focus();
   }
 
   function warnStorageOnce(message, error) {
@@ -243,20 +549,56 @@
     menuDetailPanel.replaceChildren();
 
     if (view === "levels") {
-      appendPanelHeading("SELECT A CHANNEL", "Level selection", "Choose any channel you have restored.");
+      appendPanelHeading("SELECT A CHANNEL", "Level selection", "Replay completed channels, improve your records, or continue to the next unlocked crossing.");
       const list = document.createElement("div");
       list.className = "level-options";
+      const cardDetails = [
+        { difficulty: "BEGINNER", description: "Learn the first braid and balance three simple columns." },
+        { difficulty: "STEADY", description: "Balance twin channels while routing around early obstacles." },
+        { difficulty: "ADVANCED", description: "Thread beads through crossing tracks and restricted junctions." },
+        { difficulty: "EXPERT", description: "Bring five columns into rhythm across the delta heart." }
+      ];
       game.levels.forEach((level, index) => {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "level-option";
-        button.disabled = index > game.unlockedLevel;
+        const completed = completedLevels.has(index);
+        const unlocked = index === 0 || completedLevels.has(index - 1);
+        const score = levelBestScores[index] || 0;
+        const status = completed ? "COMPLETED" : unlocked ? "READY" : "LOCKED";
+        button.className = `level-option${completed ? " is-complete" : ""}${!unlocked ? " is-locked" : ""}`;
+        button.disabled = !unlocked;
         button.setAttribute("aria-pressed", String(index === selectedLevelIndex));
+        button.setAttribute(
+          "aria-label",
+          `Level ${index + 1}, ${level.name}, ${cardDetails[index].difficulty}, ${status.toLowerCase()}, best score ${score ? score.toLocaleString("en-US") : "not set"}`
+        );
+        const header = document.createElement("span");
+        header.className = "level-card-header";
         const number = document.createElement("strong");
-        number.textContent = `CHANNEL 0${index + 1}`;
-        const name = document.createElement("span");
+        number.className = "level-card-number";
+        number.textContent = `LEVEL 0${index + 1}`;
+        const statusBadge = document.createElement("span");
+        statusBadge.className = "level-card-status";
+        statusBadge.textContent = completed ? "✓ COMPLETED" : status;
+        header.append(number, statusBadge);
+
+        const name = document.createElement("strong");
+        name.className = "level-card-name";
         name.textContent = level.name;
-        button.append(number, name);
+        const description = document.createElement("span");
+        description.className = "level-card-description";
+        description.textContent = cardDetails[index].description;
+
+        const details = document.createElement("span");
+        details.className = "level-card-details";
+        const difficulty = document.createElement("span");
+        difficulty.className = `level-difficulty difficulty-${index + 1}`;
+        difficulty.textContent = cardDetails[index].difficulty;
+        const highScore = document.createElement("span");
+        highScore.className = "level-best-score";
+        highScore.textContent = `BEST ${score ? score.toLocaleString("en-US") : "—"}`;
+        details.append(difficulty, highScore);
+        button.append(header, name, description, details);
         button.addEventListener("click", () => {
           selectedLevelIndex = index;
           playSound("click");
@@ -268,20 +610,26 @@
       const launch = document.createElement("button");
       launch.type = "button";
       launch.className = "panel-launch";
-      launch.textContent = `Play ${game.levels[selectedLevelIndex].name.toLowerCase()}`;
-      launch.addEventListener("click", beginSelectedLevel);
+      launch.textContent = `${completedLevels.has(selectedLevelIndex) ? "Replay" : "Play"} ${game.levels[selectedLevelIndex].name.toLowerCase()}`;
+      launch.addEventListener("click", () => beginSelectedLevel());
       menuDetailPanel.append(launch);
+      const achievementsSummary = document.createElement("p");
+      achievementsSummary.className = "achievement-summary";
+      achievementsSummary.textContent = `${completedLevels.size} / ${game.levels.length} CHANNELS COMPLETE  ·  ${achievements.size} / ${game.levels.length + 2} ACHIEVEMENTS`;
+      menuDetailPanel.append(achievementsSummary);
       return;
     }
 
     if (view === "howto") {
-      appendPanelHeading("FIELD GUIDE", "How to play", "Move beads across open canals to match every column target.");
+      appendPanelHeading("FIELD GUIDE", "How to play", "Follow a guided first crossing, then use the short reminders as the waterways grow more complex.");
       const list = document.createElement("ul");
       list.className = "howto-list";
       const steps = [
-        ["SELECT", "Click or tap a colored bead to highlight its routes, or drag it to an open slot."],
-        ["MOVE", "Place it in an empty slot along the same canal; transfer tracks only at junctions."],
-        ["BALANCE", "Match every column total to its target before your moves or water clock run out."],
+        ["BEAD", "Click or tap a number bead, then choose a glowing empty slot on an open canal."],
+        ["SUM / TARGET", "Column sums update after each move; match each sum to its target chip."],
+        ["MOVE / REFUND", "A valid move costs one. A newly exact target refunds one move, once per column."],
+        ["OBSTACLES", "Closed gates, silt, and blocked junctions cannot be crossed; blocked attempts cost nothing."],
+        ["GUIDANCE", "Level 1 walks through every idea. Later channels offer shorter tips; use FIELD GUIDE to replay."],
         ["A / D · SPACE · E", "In classic mode, walk, jump, and turn nearby valves with these keys."],
         ["TOUCH", "Classic mode also includes on-screen movement and action buttons."]
       ];
@@ -295,6 +643,15 @@
         list.append(item);
       }
       menuDetailPanel.append(list);
+      const guided = document.createElement("button");
+      guided.type = "button";
+      guided.className = "panel-launch";
+      guided.textContent = "Start the Level 1 beginner tutorial";
+      guided.addEventListener("click", () => {
+        selectedLevelIndex = 0;
+        beginSelectedLevel(true);
+      });
+      menuDetailPanel.append(guided);
       const classic = document.createElement("button");
       classic.type = "button";
       classic.className = "panel-launch";
@@ -365,7 +722,7 @@
     menuDetailPanel.append(eyebrow, heading, paragraph);
   }
 
-  function beginSelectedLevel() {
+  function beginSelectedLevel(forceTutorial = false) {
     cancelBeadAnimation();
     if (!game.loadLevel(selectedLevelIndex) || !puzzle.loadLevel(selectedLevelIndex, game.unlockedLevel)) return;
     activeMode = "puzzle";
@@ -378,6 +735,7 @@
     overlay.hidden = true;
     syncHud();
     renderPuzzleBoard();
+    if (forceTutorial || !hasSeenTutorial(selectedLevelIndex)) showTutorial(forceTutorial);
     playSound("start");
   }
 
@@ -415,6 +773,7 @@
 
   function returnToMainMenu() {
     cancelBeadAnimation();
+    closeTutorial(false);
     started = false;
     paused = false;
     selectedLevelIndex = game.levelIndex;
@@ -424,26 +783,35 @@
     setMenuView("overview");
     updateScoreDisplay();
     updateSoundControls();
+    $("play-button").focus();
+  }
+
+  function recordLevelCompletion(levelIndex, earnedScore) {
+    completedLevels.add(levelIndex);
+    achievements.add("first-completion");
+    achievements.add(`channel-${levelIndex + 1}-complete`);
+    if (completedLevels.size === game.levels.length) achievements.add("all-channels-complete");
+    levelBestScores[levelIndex] = Math.max(levelBestScores[levelIndex] || 0, Math.floor(earnedScore));
+
+    let highestUnlocked = 0;
+    while (highestUnlocked < game.levels.length - 1 && completedLevels.has(highestUnlocked)) highestUnlocked += 1;
+    game.unlockedLevel = highestUnlocked;
+    puzzle.unlockedLevel = game.unlockedLevel;
+    bestScore = Math.max(bestScore, runScore);
+    saveProgress();
+    updateScoreDisplay();
   }
 
   function recordLevelScore() {
     const falls = Math.max(0, game.deaths - deathsAtLevelStart);
     const earned = Math.max(100, 1000 + game.level.valves.length * 250 - falls * 150);
     runScore += earned;
-    bestScore = Math.max(bestScore, runScore);
-    game.unlockedLevel = Math.max(game.unlockedLevel, Math.min(game.levels.length - 1, game.levelIndex + 1));
-    puzzle.unlockedLevel = game.unlockedLevel;
-    saveProgress();
-    updateScoreDisplay();
+    recordLevelCompletion(game.levelIndex, earned);
   }
 
   function recordPuzzleScore() {
     runScore += puzzle.score;
-    bestScore = Math.max(bestScore, runScore);
-    game.unlockedLevel = Math.max(game.unlockedLevel, Math.min(game.levels.length - 1, puzzle.levelIndex + 1));
-    puzzle.unlockedLevel = game.unlockedLevel;
-    saveProgress();
-    updateScoreDisplay();
+    recordLevelCompletion(puzzle.levelIndex, puzzle.score);
   }
 
   function syncHud() {
@@ -552,6 +920,13 @@
         cell.dataset.row = String(row);
         cell.dataset.column = String(column);
         if (columns[column].balanced) cell.classList.add("balanced-column");
+        const obstacles = puzzle.getObstaclesAt(row, column);
+        if (obstacles.some((obstacle) => obstacle.connection === "south" || obstacle.type === "blocked-junction")) {
+          cell.classList.add("blocked-junction-cell");
+        }
+        if (obstacles.some((obstacle) => obstacle.connection !== "south" && obstacle.type !== "blocked-junction")) {
+          cell.classList.add("edge-obstacle-cell");
+        }
         if (puzzle.junctions.has(column)) {
           cell.classList.add("junction-cell");
           const junction = document.createElement("span");
@@ -559,17 +934,12 @@
           junction.setAttribute("aria-hidden", "true");
           cell.append(junction);
         }
-        if (puzzle.blockedEdges.has(`${row}:${column}`)) {
-          const barrier = document.createElement("span");
-          barrier.className = "canal-barrier";
-          barrier.setAttribute("aria-hidden", "true");
-          cell.append(barrier);
-        }
         if (reachable.has(key)) cell.classList.add("reachable");
         const beadId = puzzle.cells[row][column];
+        let contentLabel;
         if (beadId) {
           const bead = puzzle.beads.get(beadId);
-          cell.setAttribute("aria-label", `${puzzle.definition.trackNames[row]}, ${puzzle.definition.columnNames[column]}, bead value ${bead.value}`);
+          contentLabel = `bead value ${bead.value}`;
           cell.setAttribute("aria-pressed", String(selected?.id === beadId));
           if (selected?.id === beadId) cell.classList.add("selected");
           const counter = document.createElement("span");
@@ -578,9 +948,21 @@
           counter.setAttribute("aria-hidden", "true");
           cell.append(counter);
         } else {
-          cell.setAttribute("aria-label", `${puzzle.definition.trackNames[row]}, ${puzzle.definition.columnNames[column]}, empty${reachable.has(key) ? ", reachable" : ""}`);
+          contentLabel = `empty${reachable.has(key) ? ", reachable" : ""}`;
           if (selected && !reachable.has(key)) cell.classList.add("blocked-destination");
         }
+        if (obstacles.length) {
+          contentLabel += `; ${obstacles.map((obstacle) => `${obstacle.label} blocks the ${obstacle.connectionLabel}`).join(", ")}`;
+          for (const obstacle of obstacles) {
+            const marker = document.createElement("span");
+            marker.className = `canal-obstacle-marker obstacle-${obstacle.type}`;
+            marker.dataset.obstacleId = obstacle.id;
+            marker.title = `${obstacle.label} · ${obstacle.connectionLabel}`;
+            marker.setAttribute("aria-hidden", "true");
+            cell.append(marker);
+          }
+        }
+        cell.setAttribute("aria-label", `${puzzle.definition.trackNames[row]}, ${puzzle.definition.columnNames[column]}, ${contentLabel}`);
         fragment.append(cell);
       }
     }
@@ -704,7 +1086,7 @@
     const dt = Math.min(elapsed, 0.05);
     previousTime = time;
     animationTime += dt;
-    if (started && !paused && overlay.hidden) {
+    if (started && !paused && !tutorialOpen && overlay.hidden) {
       if (activeMode === "puzzle") {
         handlePuzzleEvents(puzzle.update(elapsed));
       } else {
@@ -1521,6 +1903,7 @@
   }
 
   function togglePause() {
+    if (tutorialOpen) return;
     if (!started || (activeMode === "puzzle" ? puzzle.status !== "playing" : game.status !== "playing")) return;
     paused = !paused;
     if (paused) showOverlay("paused");
@@ -1530,19 +1913,30 @@
   }
 
   confluenceBoard.addEventListener("click", (event) => {
+    if (tutorialOpen) return;
     if (suppressNextBoardClick) {
       suppressNextBoardClick = false;
       window.clearTimeout(suppressClickTimer);
       return;
     }
     if (beadMoveAnimation) return;
+    const obstacleMarker = event.target.closest(".canal-obstacle-marker");
+    if (obstacleMarker) {
+      const obstacle = puzzle.obstacles.find(({ id }) => id === obstacleMarker.dataset.obstacleId);
+      if (obstacle) {
+        $("puzzle-feedback").textContent = obstacle.description;
+        $("puzzle-feedback").classList.add("is-warning");
+        playSound("click");
+      }
+      return;
+    }
     const cell = event.target.closest(".canal-cell");
     if (!cell || activeMode !== "puzzle") return;
     handlePuzzleEvents(puzzle.interact(Number(cell.dataset.row), Number(cell.dataset.column)));
   });
 
   confluenceBoard.addEventListener("pointerdown", (event) => {
-    if (activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation || event.button !== 0 || event.isPrimary === false) return;
+    if (tutorialOpen || activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation || event.button !== 0 || event.isPrimary === false) return;
     const cell = event.target.closest(".canal-cell");
     if (!cell) return;
     const row = Number(cell.dataset.row);
@@ -1556,7 +1950,7 @@
     const drag = dragPointer;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragPointer = null;
-    if (activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation) return;
+    if (tutorialOpen || activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation) return;
     if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 12) return;
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".canal-cell");
     if (!target || !confluenceBoard.contains(target)) return;
@@ -1587,6 +1981,13 @@
 
   window.addEventListener("keydown", (event) => {
     const code = event.code;
+    if (tutorialOpen) {
+      if (code === "Escape") closeTutorial();
+      else if (code === "ArrowRight") $("tutorial-next").click();
+      else if (code === "ArrowLeft") $("tutorial-back").click();
+      if (["Escape", "ArrowRight", "ArrowLeft"].includes(code)) event.preventDefault();
+      return;
+    }
     if (activeMode === "action" && ["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(code)) event.preventDefault();
     if (code === "Escape" || code === "KeyP") {
       togglePause();
@@ -1642,6 +2043,7 @@
   });
 
   $("restart-button").addEventListener("click", () => {
+    if (tutorialOpen) return;
     if (activeMode === "puzzle") {
       cancelBeadAnimation();
       puzzle.restart();
@@ -1658,6 +2060,26 @@
   });
   $("pause-button").addEventListener("click", togglePause);
   $("return-menu-button").addEventListener("click", returnToMainMenu);
+  $("tutorial-button").addEventListener("click", () => {
+    showTutorial(true);
+    playSound("click");
+  });
+  $("tutorial-skip").addEventListener("click", () => closeTutorial());
+  $("tutorial-back").addEventListener("click", () => {
+    if (tutorialStepIndex > 0) {
+      tutorialStepIndex -= 1;
+      renderTutorialStep();
+    }
+  });
+  $("tutorial-replay").addEventListener("click", playTutorialDemo);
+  tutorialNextButton.addEventListener("click", () => {
+    if (tutorialStepIndex < tutorialSteps.length - 1) {
+      tutorialStepIndex += 1;
+      renderTutorialStep();
+    } else {
+      closeTutorial();
+    }
+  });
   $("play-button").addEventListener("click", () => {
     playSound("click");
     beginSelectedLevel();
