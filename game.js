@@ -333,9 +333,10 @@
     }
     if (levelIndex === 2) {
       return [
-        { focus: "route", demo: true, title: "Trace the connected route", description: "Select a bead to reveal reachable slots. Track changes are possible only through open junctions." },
-        { focus: "sums", title: "Keep checking the ledger", description: "Current column sums update after every move; compare them with the targets above." },
-        { focus: "obstacle", title: "Plan around restrictions", description: "Floodgates, silt, and blocked junctions close specific connections. Find another open path before spending a move." }
+        { focus: "route", demo: true, title: "Read the silted floodgates", description: "Select a bead to reveal its reachable route. Silt, gates, and blocked junctions close marked connections; blocked attempts cost nothing." },
+        { focus: "sums", title: "Build advanced combinations", description: "Beads carry values of 1, 2, or 3. Move them between columns, then check all four sums against the ledger." },
+        { focus: "moves", title: "Spend with purpose", description: "Each valid move costs one. A column that reaches its target for the first time refunds one move." },
+        { focus: "obstacle", title: "Plan around restricted canals", description: "Use the highlighted open connections to route beads around silt banks and closed floodgates." }
       ];
     }
     return [
@@ -556,7 +557,7 @@
       const cardDetails = [
         { difficulty: "BEGINNER", description: "Learn the Quiet Delta and balance three simple columns." },
         { difficulty: "STEADY", description: "Balance the split west and east targets around canal obstacles." },
-        { difficulty: "ADVANCED", description: "Thread beads through crossing tracks and restricted junctions." },
+        { difficulty: "ADVANCED", description: "Balance four columns around silted canals, gates, and blocked junctions." },
         { difficulty: "EXPERT", description: "Bring five columns into rhythm across the delta heart." }
       ];
       game.levels.forEach((level, index) => {
