@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#101a22">
+    <meta name="description" content="A small action-puzzle adventure through the braided waterways of an ancient delta.">
+    <title>Braided Delta Aqueducts</title>
+    <link rel="stylesheet" href="style.css">
+    <script defer src="levels.js"></script>
+    <script defer src="game-mechanics.js"></script>
+    <script defer src="game.js"></script>
+  </head>
+  <body>
+    <section class="main-menu" id="main-menu" aria-label="Main menu">
+      <canvas class="menu-canvas" id="menu-canvas" aria-hidden="true"></canvas>
+      <div class="menu-shade">
+        <div class="menu-shell">
+          <header class="menu-topbar">
+            <a class="wordmark" href="#" aria-label="Braided Delta Aqueducts">
+              <span class="wordmark-mark" aria-hidden="true">⌁</span>
+              <span>BRAIDED DELTA <b>AQUEDUCTS</b></span>
+            </a>
+            <div class="menu-edition">ESTUARY ARCHIVE <span>·</span> FIELD STUDY 04</div>
+            <button class="sound-chip" id="menu-sound-button" type="button" aria-pressed="true">
+              <span class="sound-icon" aria-hidden="true">♫</span>
+              <span id="menu-sound-label">SOUND ON</span>
+            </button>
+          </header>
+
+          <div class="menu-main">
+            <section class="menu-intro" aria-labelledby="menu-title">
+              <p class="eyebrow">A CONFLUENT CANAL PUZZLE</p>
+              <h1 id="menu-title">Braided Delta<br><em>Aqueducts</em></h1>
+              <p class="menu-lede">Four ancient channels have fallen out of rhythm.<br>Balance the beads. Bring the water home.</p>
+            </section>
+
+            <div class="menu-dashboard">
+              <nav class="menu-actions" aria-label="Game menu">
+                <button class="menu-action play-action" id="play-button" type="button">
+                  <span class="action-index">↗</span>
+                  <span class="action-copy"><strong>Play</strong><small>Balance the first ledger</small></span>
+                  <span class="action-arrow" aria-hidden="true">→</span>
+                </button>
+                <button class="menu-action" id="levels-button" type="button" aria-pressed="false">
+                  <span class="action-index">01</span>
+                  <span class="action-copy"><strong>Level selection</strong><small>Choose a channel</small></span>
+                  <span class="action-arrow" aria-hidden="true">→</span>
+                </button>
+                <button class="menu-action" id="how-to-button" type="button" aria-pressed="false">
+                  <span class="action-index">02</span>
+                  <span class="action-copy"><strong>How to play</strong><small>Learn the old ways</small></span>
+                  <span class="action-arrow" aria-hidden="true">→</span>
+                </button>
+                <button class="menu-action" id="settings-button" type="button" aria-pressed="false">
+                  <span class="action-index">03</span>
+                  <span class="action-copy"><strong>Settings</strong><small>Sound &amp; preferences</small></span>
+                  <span class="action-arrow" aria-hidden="true">→</span>
+                </button>
+              </nav>
+
+              <aside class="menu-side-panel" aria-live="polite">
+                <div class="best-score-card">
+                  <span class="score-label">BEST CROSSING</span>
+                  <div class="score-line"><strong id="best-score">00000</strong><span>PTS</span></div>
+                  <span class="score-caption" id="score-caption">Your finest run through the delta</span>
+                </div>
+                <div class="menu-detail-panel" id="menu-detail-panel"></div>
+              </aside>
+            </div>
+          </div>
+
+          <footer class="menu-footer">
+            <span>SELECT A BEAD <span class="footer-slash">/</span> TRACE AN OPEN CANAL <span class="footer-slash">/</span> BALANCE EACH COLUMN</span>
+            <span class="menu-footer-note">THE RIVER REMEMBERS ITS SOURCE</span>
+          </footer>
+        </div>
+      </div>
+    </section>
+
+    <main class="shell">
+      <header class="masthead">
+        <a class="wordmark" href="#" aria-label="Braided Delta Aqueducts home">
+          <span class="wordmark-mark" aria-hidden="true">⌁</span>
+          <span>BRAIDED DELTA <b>AQUEDUCTS</b></span>
+        </a>
+        <span class="chapter-label">FIELD NOTES&nbsp; / &nbsp;01—04</span>
+      </header>
+
+      <section class="game-layout" aria-label="Game">
+        <div class="game-heading">
+          <div>
+            <p class="eyebrow">A CONFLUENT CANAL PUZZLE</p>
+            <h1>Where the rivers <em>meet.</em></h1>
+          </div>
+          <p class="heading-note" id="heading-note">Four channels. One living delta.<br>Balance each column. Bring the water home.</p>
+        </div>
+
+        <section class="game-card" aria-label="Game screen and controls">
+          <div class="game-toolbar">
+            <div class="level-readout">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="level-name">THE FIRST BRAID</span>
+              <span class="toolbar-divider" aria-hidden="true">/</span>
+              <span id="level-number">01</span>
+            </div>
+            <div class="toolbar-actions">
+              <span class="valve-readout"><span id="toolbar-stat-label">MOVES</span> <span id="valve-count">0 / 1</span></span>
+              <button class="icon-button" id="restart-button" type="button" aria-label="Restart level" title="Restart level (R)">↻</button>
+              <button class="icon-button" id="pause-button" type="button" aria-label="Pause game" title="Pause game">Ⅱ</button>
+              <button class="icon-button" id="return-menu-button" type="button" aria-label="Return to main menu" title="Return to main menu">⌂</button>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="game-canvas" width="960" height="540" aria-label="Canal abacus puzzle. Select a bead, then place it in a reachable empty slot.">
+              Your browser does not support HTML Canvas.
+            </canvas>
+            <section class="abacus-play-area" id="abacus-play-area" aria-label="Confluent canal abacus puzzle" hidden>
+              <div class="puzzle-dashboard">
+                <div class="puzzle-metric target-metric">
+                  <span class="metric-label">TARGET SUMS</span>
+                  <div class="metric-values" id="puzzle-targets"></div>
+                </div>
+                <div class="puzzle-metric">
+                  <span class="metric-label">COLUMN TOTALS</span>
+                  <div class="metric-values" id="puzzle-sums"></div>
+                </div>
+                <div class="puzzle-metric">
+                  <span class="metric-label">MOVES LEFT</span>
+                  <strong class="metric-number" id="puzzle-moves">07</strong>
+                </div>
+                <div class="puzzle-metric">
+                  <span class="metric-label">WATER CLOCK</span>
+                  <strong class="metric-number" id="puzzle-timer">02:00</strong>
+                </div>
+                <div class="puzzle-metric score-metric">
+                  <span class="metric-label">SCORE</span>
+                  <strong class="metric-number" id="puzzle-score">00000</strong>
+                </div>
+              </div>
+
+              <section class="board-frame" aria-labelledby="board-title">
+                <header class="board-heading">
+                  <div>
+                    <p class="board-kicker">CONFLUENT CANAL SYSTEM</p>
+                    <h2 id="board-title">Balance the waterways</h2>
+                  </div>
+                  <span class="ledger-status" id="ledger-status">LEDGER OPEN</span>
+                </header>
+                <div class="board-scroll">
+                  <div class="confluence-board" id="confluence-board" role="group" aria-label="Canal tracks and numerical beads"></div>
+                </div>
+                <footer class="board-footer">
+                  <p class="puzzle-feedback" id="puzzle-feedback" aria-live="polite">Select a bead and slot, or drag the bead along an open canal.</p>
+                  <div class="board-legend" aria-label="Board legend">
+                    <span><i class="legend-bead" aria-hidden="true"></i> bead</span>
+                    <span><i class="legend-junction" aria-hidden="true"></i> junction</span>
+                    <span><i class="legend-barrier" aria-hidden="true"></i> restricted</span>
+                  </div>
+                </footer>
+              </section>
+            </section>
+            <div class="canvas-caption" aria-hidden="true">
+              <span id="objective-text">Restore the waterway</span>
+              <span id="context-text">Find the brass valve</span>
+            </div>
+            <div class="touch-controls" aria-label="Touch controls">
+              <div class="move-controls">
+                <button class="touch-button" type="button" data-control="left" aria-label="Move left">←</button>
+                <button class="touch-button" type="button" data-control="right" aria-label="Move right">→</button>
+              </div>
+              <div class="action-controls">
+                <button class="touch-button use-button" type="button" data-control="use" aria-label="Use valve">USE</button>
+                <button class="touch-button jump-button" type="button" data-control="jump" aria-label="Jump">JUMP</button>
+              </div>
+            </div>
+            <div class="screen-overlay" id="screen-overlay" hidden>
+              <div class="overlay-panel">
+                <p class="eyebrow" id="overlay-eyebrow">THE DELTA IS WAITING</p>
+                <h2 id="overlay-title">A river,<br><em>out of rhythm.</em></h2>
+                <p class="overlay-copy" id="overlay-copy">Cross the old aqueduct, turn its valves, and reconnect the waterways.</p>
+                <div class="level-picker" id="level-picker" aria-label="Choose a level"></div>
+                <button class="primary-button" id="overlay-button" type="button">Begin the crossing <span aria-hidden="true">↗</span></button>
+                <button class="secondary-button" id="overlay-menu-button" type="button" hidden>Return to main menu</button>
+                <p class="overlay-hint" id="overlay-hint">A / D or ← / → to move &nbsp;·&nbsp; SPACE to jump &nbsp;·&nbsp; E to turn</p>
+              </div>
+            </div>
+          </div>
+          <div class="game-footer">
+            <div class="footer-instruction" id="game-instructions"><span class="keycap wide">CLICK / TAP</span><span class="instruction-label">SELECT / PLACE</span><span class="instruction-spacer"></span><span class="keycap">TAB</span><span class="keycap">↵</span><span class="instruction-label">KEYBOARD</span></div>
+            <p>Every channel remembers its source.</p>
+          </div>
+        </section>
+
+        <footer class="page-footer">
+          <span>AN EXPERIMENT IN FLOW &amp; FORM</span>
+          <span>ESTUARY ARCHIVE &nbsp;·&nbsp; FIELD STUDY 04</span>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>
