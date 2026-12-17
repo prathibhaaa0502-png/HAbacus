@@ -1,0 +1,291 @@
+(() => {
+  const PLAYER_WIDTH = 30;
+  const PLAYER_HEIGHT = 42;
+  const GRAVITY = 1550;
+  const MOVE_SPEED = 245;
+  const JUMP_SPEED = 565;
+  const INTERACT_DISTANCE = 78;
+
+  class AqueductGame {
+    constructor(levels, world) {
+      this.levels = levels;
+      this.world = world;
+      this.unlockedLevel = 0;
+      this.deaths = 0;
+      this.loadLevel(0);
+    }
+
+    loadLevel(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= this.unlockedLevel + 1 || index >= this.levels.length) {
+        return false;
+      }
+      this.levelIndex = index;
+      this.level = this.levels[index];
+      this.valves = this.level.valves.map(() => false);
+      this.status = "playing";
+      this.respawn();
+      return true;
+    }
+
+    restart() {
+      this.valves.fill(false);
+      this.status = "playing";
+      this.respawn();
+    }
+
+    respawn() {
+      const spawn = this.level.spawn;
+      this.player = {
+        x: spawn.x,
+        y: spawn.y,
+        vx: 0,
+        vy: 0,
+        grounded: this.level.platforms.some((platform) =>
+          spawn.y + PLAYER_HEIGHT === platform.y &&
+          spawn.x + PLAYER_WIDTH > platform.x &&
+          spawn.x < platform.x + platform.width
+        )
+      };
+    }
+
+    get gateOpen() {
+      return this.valves.every(Boolean);
+    }
+
+    getNearbyValve() {
+      const px = this.player.x + PLAYER_WIDTH / 2;
+      const py = this.player.y + PLAYER_HEIGHT / 2;
+      let nearest = -1;
+      let nearestDistance = INTERACT_DISTANCE;
+      this.level.valves.forEach((item, index) => {
+        if (this.valves[index]) return;
+        const distance = Math.hypot(item.x - px, item.y - py);
+        if (distance < nearestDistance) {
+          nearest = index;
+          nearestDistance = distance;
+        }
+      });
+      return nearest;
+    }
+
+    update(delta, input) {
+      if (this.status !== "playing") return [];
+      const events = [];
+      const dt = Math.min(delta, 1 / 30);
+      const player = this.player;
+      const previousBottom = player.y + PLAYER_HEIGHT;
+
+      const direction = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      const targetSpeed = direction * MOVE_SPEED;
+      player.vx += (targetSpeed - player.vx) * Math.min(1, dt * 13);
+      if (!direction && Math.abs(player.vx) < 8) player.vx = 0;
+      player.x = Math.max(0, Math.min(this.world.width - PLAYER_WIDTH, player.x + player.vx * dt));
+
+      if (input.jumpPressed && player.grounded) {
+        player.vy = -JUMP_SPEED;
+        player.grounded = false;
+      }
+      player.vy = Math.min(900, player.vy + GRAVITY * dt);
+      player.y += player.vy * dt;
+      player.grounded = false;
+
+      if (player.vy >= 0) {
+        const bottom = player.y + PLAYER_HEIGHT;
+        for (const platform of this.level.platforms) {
+          const overlapsX = player.x + PLAYER_WIDTH > platform.x && player.x < platform.x + platform.width;
+          if (overlapsX && previousBottom <= platform.y && bottom >= platform.y) {
+            player.y = platform.y - PLAYER_HEIGHT;
+            player.vy = 0;
+            player.grounded = true;
+            break;
+          }
+        }
+      }
+
+      if (!this.gateOpen && player.x + PLAYER_WIDTH > this.level.gateX) {
+        player.x = this.level.gateX - PLAYER_WIDTH;
+        player.vx = 0;
+      }
+
+      const touchingWater = this.level.water.some((pool) =>
+        player.x + PLAYER_WIDTH > pool.x &&
+        player.x < pool.x + pool.width &&
+        player.y + PLAYER_HEIGHT > this.world.groundY + 2
+      );
+      if (touchingWater || player.y > this.world.height + 70) {
+        this.deaths += 1;
+        this.respawn();
+        events.push({ type: "fall", deaths: this.deaths });
+        return events;
+      }
+
+      if (input.interactPressed) {
+        const valveIndex = this.getNearbyValve();
+        if (valveIndex !== -1) {
+          this.valves[valveIndex] = true;
+          events.push({
+            type: "valve",
+            name: this.level.valves[valveIndex].name,
+            count: this.valves.filter(Boolean).length,
+            total: this.valves.length
+          });
+        }
+      }
+
+      if (this.gateOpen && player.x + PLAYER_WIDTH >= this.level.exitX) {
+        this.status = "complete";
+        this.unlockedLevel = Math.min(this.levels.length - 1, Math.max(this.unlockedLevel, this.levelIndex + 1));
+        events.push({ type: "complete", levelIndex: this.levelIndex });
+      }
+      return events;
+    }
+  }
+
+  class ConfluencePuzzle {
+    constructor(levels) {
+      this.levels = levels;
+      this.unlockedLevel = 0;
+      this.loadLevel(0);
+    }
+
+    loadLevel(index, unlockedLevel = this.unlockedLevel) {
+      if (!Number.isInteger(index) || index < 0 || index > unlockedLevel || index >= this.levels.length) return false;
+      const puzzle = this.levels[index].puzzle;
+      this.levelIndex = index;
+      this.definition = puzzle;
+      this.rows = puzzle.trackNames.length;
+      this.columns = puzzle.columnNames.length;
+      this.targets = [...puzzle.targets];
+      this.blockedEdges = new Set(puzzle.blockedEdges.map(({ row, column }) => `${row}:${column}`));
+      this.junctions = new Set(puzzle.junctions);
+      this.beads = new Map(puzzle.beads.map((bead) => [bead.id, { ...bead }]));
+      this.cells = Array.from({ length: this.rows }, () => Array(this.columns).fill(null));
+      for (const bead of this.beads.values()) this.cells[bead.row][bead.column] = bead.id;
+      this.movesRemaining = puzzle.moveLimit;
+      this.timeRemaining = puzzle.timeLimit;
+      this.displayedSeconds = Math.ceil(puzzle.timeLimit);
+      this.score = 0;
+      this.moveCount = 0;
+      this.selectedBeadId = null;
+      this.status = "playing";
+      this.unlockedLevel = Math.max(this.unlockedLevel, unlockedLevel);
+      return true;
+    }
+
+    getColumnSums() {
+      return Array.from({ length: this.columns }, (_, column) => {
+        let sum = 0;
+        for (let row = 0; row < this.rows; row++) {
+          const beadId = this.cells[row][column];
+          if (beadId) sum += this.beads.get(beadId).value;
+        }
+        return sum;
+      });
+    }
+
+    getSelectedBead() {
+      return this.selectedBeadId ? this.beads.get(this.selectedBeadId) : null;
+    }
+
+    getReachableCells() {
+      const bead = this.getSelectedBead();
+      if (!bead) return new Set();
+      const origin = this.cellKey(bead.row, bead.column);
+      const visited = new Set([origin]);
+      const queue = [[bead.row, bead.column]];
+      for (let head = 0; head < queue.length; head++) {
+        const [row, column] = queue[head];
+        const horizontal = [
+          [row, column - 1, Math.min(column, column - 1)],
+          [row, column + 1, column]
+        ];
+        for (const [nextRow, nextColumn, edgeColumn] of horizontal) {
+          if (nextColumn < 0 || nextColumn >= this.columns || this.blockedEdges.has(`${row}:${edgeColumn}`)) continue;
+          this.visitCell(nextRow, nextColumn, visited, queue);
+        }
+        if (this.junctions.has(column)) {
+          this.visitCell(row - 1, column, visited, queue);
+          this.visitCell(row + 1, column, visited, queue);
+        }
+      }
+      visited.delete(origin);
+      return visited;
+    }
+
+    visitCell(row, column, visited, queue) {
+      if (row < 0 || row >= this.rows || column < 0 || column >= this.columns) return;
+      const key = this.cellKey(row, column);
+      if (visited.has(key) || this.cells[row][column]) return;
+      visited.add(key);
+      queue.push([row, column]);
+    }
+
+    interact(row, column) {
+      if (this.status !== "playing") return [];
+      if (row < 0 || row >= this.rows || column < 0 || column >= this.columns) return [];
+      const beadId = this.cells[row][column];
+      if (beadId) {
+        this.selectedBeadId = this.selectedBeadId === beadId ? null : beadId;
+        return [{ type: this.selectedBeadId ? "selected" : "deselected", beadId }];
+      }
+
+      const bead = this.getSelectedBead();
+      if (!bead) return [{ type: "hint", message: "Select a bead to trace its canal." }];
+      const destination = this.cellKey(row, column);
+      if (!this.getReachableCells().has(destination)) {
+        return [{ type: "blocked", message: "That route is blocked. Follow the open canal or a junction." }];
+      }
+
+      const from = { row: bead.row, column: bead.column };
+      this.cells[from.row][from.column] = null;
+      this.cells[row][column] = bead.id;
+      bead.row = row;
+      bead.column = column;
+      this.selectedBeadId = null;
+      this.movesRemaining -= 1;
+      this.moveCount += 1;
+      this.score += 25;
+
+      const events = [{ type: "moved", beadId, from, to: { row, column }, sums: this.getColumnSums() }];
+      if (this.isSolved()) {
+        this.status = "complete";
+        this.score += 1000 + this.movesRemaining * 100 + Math.ceil(this.timeRemaining) * 5;
+        events.push({ type: "complete", score: this.score, levelIndex: this.levelIndex });
+      } else if (this.movesRemaining <= 0) {
+        this.status = "failed";
+        events.push({ type: "failed", reason: "moves" });
+      }
+      return events;
+    }
+
+    update(delta) {
+      if (this.status !== "playing") return [];
+      this.timeRemaining = Math.max(0, this.timeRemaining - Math.max(0, delta));
+      const seconds = Math.ceil(this.timeRemaining);
+      if (seconds <= 0) {
+        this.status = "failed";
+        return [{ type: "failed", reason: "time" }];
+      }
+      if (seconds !== this.displayedSeconds) {
+        this.displayedSeconds = seconds;
+        return [{ type: "timer", seconds }];
+      }
+      return [];
+    }
+
+    isSolved() {
+      return this.getColumnSums().every((sum, index) => sum === this.targets[index]);
+    }
+
+    cellKey(row, column) {
+      return `${row}:${column}`;
+    }
+
+    restart() {
+      this.loadLevel(this.levelIndex, this.unlockedLevel);
+    }
+  }
+
+  window.AqueductGame = AqueductGame;
+  window.ConfluencePuzzle = ConfluencePuzzle;
+})();
