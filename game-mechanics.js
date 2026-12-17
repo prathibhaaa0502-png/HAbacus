@@ -316,7 +316,7 @@
       if (!bead) return [{ type: "hint", message: "Select a bead to trace its canal." }];
       const path = this.getReachablePath(row, column);
       if (!path) {
-        return [{ type: "blocked", message: "That route is blocked. Follow the open canal or a junction." }];
+        return [{ type: "blocked", row, column, message: "That route is blocked. Follow the open canal or a junction." }];
       }
 
       const previousColumnStatus = this.getColumnStatus();
