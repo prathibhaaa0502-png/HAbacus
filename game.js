@@ -326,7 +326,7 @@
     if (levelIndex === 1) {
       return [
         { focus: "bead", title: "Select a bead", description: "Choose a bead, then follow one of the highlighted open routes." },
-        { focus: "targets", title: "Balance both channel braids", description: "Compare each live column sum with its target. A green column is an exact match." },
+        { focus: "groups", title: "Balance both channel groups", description: "WEST and EAST each have two target columns. The trackers count exact matches in both sections." },
         { focus: "moves", title: "Watch your move budget", description: "Each valid move costs one. A newly matched column refunds one move once." },
         { focus: "obstacle", title: "Check gates and junctions", description: "A marked gate or blocked junction cannot be crossed. Plan along the remaining open canals." }
       ];
@@ -385,6 +385,7 @@
     }
     if (focus === "sums") return $("puzzle-sums");
     if (focus === "targets") return $("puzzle-targets");
+    if (focus === "groups") return $("target-group-progress");
     if (focus === "moves") return $("move-metric");
     if (focus === "obstacle") {
       return confluenceBoard.querySelector(".obstacle-floodgate, .obstacle-blocked-junction, .obstacle-silt, .obstacle-restricted")
@@ -553,8 +554,8 @@
       const list = document.createElement("div");
       list.className = "level-options";
       const cardDetails = [
-        { difficulty: "BEGINNER", description: "Learn the first braid and balance three simple columns." },
-        { difficulty: "STEADY", description: "Balance twin channels while routing around early obstacles." },
+        { difficulty: "BEGINNER", description: "Learn the Quiet Delta and balance three simple columns." },
+        { difficulty: "STEADY", description: "Balance the split west and east targets around canal obstacles." },
         { difficulty: "ADVANCED", description: "Thread beads through crossing tracks and restricted junctions." },
         { difficulty: "EXPERT", description: "Bring five columns into rhythm across the delta heart." }
       ];
@@ -832,19 +833,32 @@
 
   function updatePuzzleDashboard() {
     const columns = puzzle.getColumnStatus();
+    const targetGroups = puzzle.definition.targetGroups || [];
     $("puzzle-moves").textContent = String(puzzle.movesRemaining).padStart(2, "0");
     $("puzzle-timer").textContent = formatClock(puzzle.displayedSeconds);
     $("puzzle-score").textContent = puzzle.score.toLocaleString("en-US").padStart(5, "0");
     const allBalanced = columns.every(({ balanced }) => balanced);
     $("ledger-status").textContent = allBalanced ? "LEDGER BALANCED" : "LEDGER OPEN";
     $("ledger-status").classList.toggle("is-balanced", allBalanced);
-    $("puzzle-targets").replaceChildren(...columns.map(({ target, balanced }, index) => {
+    const targetChips = columns.map(({ target, balanced }, index) => {
       const chip = document.createElement("span");
       chip.className = `sum-chip${balanced ? " is-matched" : ""}`;
       chip.textContent = String(target);
       chip.setAttribute("aria-label", `${puzzle.definition.columnNames[index]} target ${target}`);
       return chip;
-    }));
+    });
+    const groupedTargets = targetGroups.map((group) => {
+      const wrapper = document.createElement("span");
+      wrapper.className = "target-sum-group";
+      wrapper.setAttribute("role", "group");
+      wrapper.setAttribute("aria-label", `${group.name} channel targets`);
+      const label = document.createElement("span");
+      label.className = "target-sum-group-label";
+      label.textContent = group.name;
+      wrapper.append(label, ...group.columns.map((column) => targetChips[column]));
+      return wrapper;
+    });
+    $("puzzle-targets").replaceChildren(...(targetGroups.length ? groupedTargets : targetChips));
     $("puzzle-sums").replaceChildren(...columns.map(({ sum, target, balanced }, index) => {
       const chip = document.createElement("span");
       chip.className = `sum-chip ${balanced ? "is-matched" : "is-mismatched"}`;
@@ -852,7 +866,40 @@
       chip.setAttribute("aria-label", `${puzzle.definition.columnNames[index]} sum ${sum}, target ${target}`);
       return chip;
     }));
+    const groupProgress = getTargetGroupProgress(columns);
+    const progressContainer = $("target-group-progress");
+    progressContainer.hidden = !groupProgress.length;
+    progressContainer.replaceChildren(...groupProgress.map((group) => {
+      const item = document.createElement("div");
+      item.className = `target-group-progress-item${group.complete ? " is-complete" : ""}`;
+      item.setAttribute("role", "group");
+      item.setAttribute("aria-label", `${group.name} channel: ${group.balanced} of ${group.total} targets balanced`);
+      const label = document.createElement("span");
+      label.className = "target-group-progress-label";
+      label.textContent = `${group.name} CHANNEL`;
+      const count = document.createElement("strong");
+      count.textContent = `${group.balanced} / ${group.total}`;
+      const meter = document.createElement("span");
+      meter.className = "target-group-meter";
+      meter.setAttribute("role", "progressbar");
+      meter.setAttribute("aria-label", `${group.name} targets balanced`);
+      meter.setAttribute("aria-valuemin", "0");
+      meter.setAttribute("aria-valuemax", String(group.total));
+      meter.setAttribute("aria-valuenow", String(group.balanced));
+      const fill = document.createElement("span");
+      fill.style.width = `${group.total ? group.balanced / group.total * 100 : 0}%`;
+      meter.append(fill);
+      item.append(label, count, meter);
+      return item;
+    }));
     updateBudgetIndicators();
+  }
+
+  function getTargetGroupProgress(columns = puzzle.getColumnStatus()) {
+    return (puzzle.definition.targetGroups || []).map(({ name, columns: targetColumns }) => {
+      const balanced = targetColumns.filter((column) => columns[column].balanced).length;
+      return { name, balanced, total: targetColumns.length, complete: balanced === targetColumns.length };
+    });
   }
 
   function updateBudgetIndicators() {
@@ -979,20 +1026,33 @@
           ? "Choose a glowing empty slot, or drag this bead to it."
           : "Select a bead, then choose an open canal slot.";
         $("puzzle-feedback").classList.remove("is-warning");
+        $("puzzle-feedback").classList.remove("is-success");
         const bead = puzzle.beads.get(event.beadId);
         renderPuzzleBoard({ row: bead.row, column: bead.column });
         playSound("click");
       } else if (event.type === "blocked" || event.type === "hint") {
         $("puzzle-feedback").textContent = event.message;
+        $("puzzle-feedback").classList.remove("is-success");
         $("puzzle-feedback").classList.add("is-warning");
         playSound("click");
       } else if (event.type === "moved") {
+        const matchedNames = event.matchedColumns.map((column) => puzzle.definition.columnNames[column]);
         const refundNames = event.refundedColumns.map((column) => puzzle.definition.columnNames[column]);
-        const refundMessage = refundNames.length
-          ? ` ${refundNames.join(", ")} matched; ${refundNames.length} move${refundNames.length === 1 ? "" : "s"} refunded.`
+        const allBalanced = event.columnStatus.every(({ balanced }) => balanced);
+        const groupProgress = getTargetGroupProgress(event.columnStatus);
+        const matchMessage = matchedNames.length
+          ? `Exact match! ${matchedNames.join(", ")} balanced.`
+          : "Bead moved. Keep balancing the columns.";
+        const groupMessage = groupProgress.length
+          ? ` ${groupProgress.map(({ name, balanced, total }) => `${name} ${balanced}/${total}`).join(" · ")} targets.`
           : "";
-        $("puzzle-feedback").textContent = `Bead moved. ${event.columnStatus.every(({ balanced }) => balanced) ? "The ledger balances." : "Keep balancing the columns."}${refundMessage}`;
+        const completionMessage = allBalanced ? " The ledger is balanced!" : "";
+        const refundMessage = refundNames.length
+          ? ` ${refundNames.length} move${refundNames.length === 1 ? "" : "s"} refunded.`
+          : "";
+        $("puzzle-feedback").textContent = `${matchMessage}${refundMessage}${groupMessage}${completionMessage}`;
         $("puzzle-feedback").classList.remove("is-warning");
+        $("puzzle-feedback").classList.toggle("is-success", matchedNames.length > 0 || allBalanced);
         const route = event.path.map(({ row, column }) => {
           const cell = confluenceBoard.querySelector(`[data-row="${row}"][data-column="${column}"]`);
           if (!cell) return null;
@@ -1925,6 +1985,7 @@
       const obstacle = puzzle.obstacles.find(({ id }) => id === obstacleMarker.dataset.obstacleId);
       if (obstacle) {
         $("puzzle-feedback").textContent = obstacle.description;
+        $("puzzle-feedback").classList.remove("is-success");
         $("puzzle-feedback").classList.add("is-warning");
         playSound("click");
       }
