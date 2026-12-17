@@ -7,6 +7,10 @@
   const mainMenu = $("main-menu");
   const overlay = document.getElementById("screen-overlay");
   const game = new window.AqueductGame(window.AQUEDUCT_LEVELS, window.AQUEDUCT_WORLD);
+  const puzzle = new window.ConfluencePuzzle(window.AQUEDUCT_LEVELS);
+  const gameCard = document.querySelector(".game-card");
+  const abacusPlayArea = $("abacus-play-area");
+  const confluenceBoard = $("confluence-board");
   const keys = new Set();
   const touchControls = new Set();
   let started = false;
@@ -19,6 +23,12 @@
   let pixelRatio = 1;
   let menuPixelRatio = 1;
   let selectedLevelIndex = 0;
+  let activeMode = "puzzle";
+  let beadMoveAnimation = null;
+  let queuedPuzzleOutcome = null;
+  let dragPointer = null;
+  let suppressNextBoardClick = false;
+  let suppressClickTimer = 0;
   let deathsAtLevelStart = 0;
   let runScore = 0;
   let audioContext = null;
@@ -30,6 +40,7 @@
   const savedProgress = readSavedProgress();
   let bestScore = savedProgress.bestScore;
   game.unlockedLevel = Math.max(game.unlockedLevel, savedProgress.unlockedLevel);
+  puzzle.unlockedLevel = game.unlockedLevel;
   settings.soundEnabled = savedProgress.settings.soundEnabled;
   settings.volume = savedProgress.settings.volume;
 
@@ -43,6 +54,7 @@
   const overlayCopy = $("overlay-copy");
   const overlayHint = $("overlay-hint");
   const overlayButton = $("overlay-button");
+  const overlayMenuButton = $("overlay-menu-button");
   const menuDetailPanel = $("menu-detail-panel");
 
   function resizeCanvas() {
@@ -62,31 +74,58 @@
 
   function showOverlay(kind) {
     overlay.hidden = false;
+    overlayMenuButton.hidden = true;
     if (kind === "paused") {
       overlayEyebrow.textContent = "TAKE A BREATH";
-      overlayTitle.innerHTML = "The current<br><em>can wait.</em>";
-      overlayCopy.textContent = "Your place in the crossing is safe.";
-      overlayButton.innerHTML = 'Resume crossing <span aria-hidden="true">↗</span>';
+      overlayTitle.innerHTML = activeMode === "puzzle" ? "The ledger<br><em>can wait.</em>" : "The current<br><em>can wait.</em>";
+      overlayCopy.textContent = activeMode === "puzzle" ? "Your bead positions and water clock are safe." : "Your place in the crossing is safe.";
+      overlayButton.innerHTML = activeMode === "puzzle" ? 'Resume the ledger <span aria-hidden="true">↗</span>' : 'Resume crossing <span aria-hidden="true">↗</span>';
       overlayButton.onclick = () => {
         paused = false;
         overlay.hidden = true;
         playSound("click");
       };
       overlayHint.hidden = true;
+    } else if (kind === "failed") {
+      overlayEyebrow.textContent = "THE TIDE HAS TURNED";
+      overlayTitle.innerHTML = "The sums<br><em>remain.</em>";
+      overlayCopy.textContent = puzzle.status === "failed" && puzzle.timeRemaining <= 0
+        ? "The water clock ran out before every column could be balanced."
+        : "The move allowance is spent. Reset the ledger and try another route.";
+      overlayButton.innerHTML = 'Retry this ledger <span aria-hidden="true">↻</span>';
+      overlayButton.onclick = () => {
+        puzzle.restart();
+        paused = false;
+        overlay.hidden = true;
+        syncHud();
+        renderPuzzleBoard();
+        playSound("click");
+      };
+      overlayMenuButton.hidden = false;
+      overlayMenuButton.onclick = returnToMainMenu;
+      overlayHint.hidden = true;
     } else {
       overlayEyebrow.textContent = "WATER, RETURNED";
-      overlayTitle.innerHTML = "The braid<br><em>holds.</em>";
-      overlayCopy.textContent = game.levelIndex < game.levels.length - 1
-        ? `The channels are flowing again. You earned ${runScore.toLocaleString()} points.`
-        : `Every channel has found its way home. Final crossing: ${runScore.toLocaleString()} points.`;
-      overlayButton.innerHTML = game.levelIndex < game.levels.length - 1
-        ? 'Continue upriver <span aria-hidden="true">↗</span>'
+      const activeLevel = activeMode === "puzzle" ? puzzle.levelIndex : game.levelIndex;
+      const hasNextLevel = activeLevel < game.levels.length - 1;
+      overlayTitle.innerHTML = activeMode === "puzzle" ? "The ledger<br><em>is balanced.</em>" : "The braid<br><em>holds.</em>";
+      overlayCopy.textContent = hasNextLevel
+        ? `${activeMode === "puzzle" ? "Every column is in balance." : "The channels are flowing again."} You earned ${runScore.toLocaleString()} points.`
+        : `${activeMode === "puzzle" ? "Every column has found its measure." : "Every channel has found its way home."} Final score: ${runScore.toLocaleString()} points.`;
+      overlayButton.innerHTML = hasNextLevel
+        ? (activeMode === "puzzle" ? 'Open the next ledger <span aria-hidden="true">↗</span>' : 'Continue upriver <span aria-hidden="true">↗</span>')
         : 'Return to the delta <span aria-hidden="true">↻</span>';
       overlayButton.onclick = () => {
-        if (game.levelIndex < game.levels.length - 1) {
-          selectedLevelIndex = game.levelIndex + 1;
-          game.loadLevel(selectedLevelIndex);
-          deathsAtLevelStart = game.deaths;
+        if (hasNextLevel) {
+          selectedLevelIndex = activeLevel + 1;
+          if (activeMode === "puzzle") {
+              game.loadLevel(selectedLevelIndex);
+            puzzle.loadLevel(selectedLevelIndex, game.unlockedLevel);
+              renderPuzzleBoard();
+          } else {
+            game.loadLevel(selectedLevelIndex);
+            deathsAtLevelStart = game.deaths;
+          }
           started = true;
           paused = false;
           overlay.hidden = true;
@@ -173,6 +212,8 @@
       jump: [440, 0.09],
       valve: [660, 0.2],
       fall: [180, 0.22],
+      bead: [580, 0.085],
+      warning: [260, 0.12],
       complete: [784, 0.34]
     };
     const [frequency, duration] = notes[type] || notes.click;
@@ -234,14 +275,15 @@
     }
 
     if (view === "howto") {
-      appendPanelHeading("FIELD GUIDE", "How to play", "Restore every wheel, then pass through the floodgate.");
+      appendPanelHeading("FIELD GUIDE", "How to play", "Move beads across open canals to match every column target.");
       const list = document.createElement("ul");
       list.className = "howto-list";
       const steps = [
-        ["A / D  ← →", "Walk along the aqueduct and find each brass valve."],
-        ["SPACE  ↑", "Jump across broken spans and climb the stone ledges."],
-        ["E  /  USE", "Turn a nearby valve. The outlet opens when all wheels are set."],
-        ["TOUCH", "Use the on-screen arrows, JUMP, and USE controls on mobile."]
+        ["SELECT", "Click or tap a colored bead to highlight its routes, or drag it to an open slot."],
+        ["MOVE", "Place it in an empty slot along the same canal; transfer tracks only at junctions."],
+        ["BALANCE", "Match every column total to its target before your moves or water clock run out."],
+        ["A / D · SPACE · E", "In classic mode, walk, jump, and turn nearby valves with these keys."],
+        ["TOUCH", "Classic mode also includes on-screen movement and action buttons."]
       ];
       for (const [key, description] of steps) {
         const item = document.createElement("li");
@@ -253,6 +295,12 @@
         list.append(item);
       }
       menuDetailPanel.append(list);
+      const classic = document.createElement("button");
+      classic.type = "button";
+      classic.className = "panel-launch";
+      classic.textContent = "Play the classic aqueduct crossing";
+      classic.addEventListener("click", beginClassicLevel);
+      menuDetailPanel.append(classic);
       return;
     }
 
@@ -318,7 +366,10 @@
   }
 
   function beginSelectedLevel() {
-    if (!game.loadLevel(selectedLevelIndex)) return;
+    cancelBeadAnimation();
+    if (!game.loadLevel(selectedLevelIndex) || !puzzle.loadLevel(selectedLevelIndex, game.unlockedLevel)) return;
+    activeMode = "puzzle";
+    syncModeView();
     started = true;
     paused = false;
     runScore = 0;
@@ -326,10 +377,44 @@
     mainMenu.hidden = true;
     overlay.hidden = true;
     syncHud();
+    renderPuzzleBoard();
     playSound("start");
   }
 
+  function beginClassicLevel() {
+    cancelBeadAnimation();
+    if (!game.loadLevel(selectedLevelIndex)) return;
+    activeMode = "action";
+    syncModeView();
+    started = true;
+    paused = false;
+    runScore = 0;
+    deathsAtLevelStart = game.deaths;
+    mainMenu.hidden = true;
+    overlay.hidden = true;
+    resizeCanvas();
+    syncHud();
+    playSound("start");
+  }
+
+  function syncModeView() {
+    const puzzleMode = activeMode === "puzzle";
+    gameCard.classList.toggle("abacus-mode", puzzleMode);
+    abacusPlayArea.hidden = !puzzleMode;
+    $("toolbar-stat-label").textContent = puzzleMode ? "MOVES" : "WHEELS";
+    $("heading-note").innerHTML = puzzleMode
+      ? "Four channels. One living delta.<br>Balance each column. Bring the water home."
+      : "Restore the waterways, then cross the ancient aqueduct.";
+    $("game-instructions").innerHTML = puzzleMode
+      ? '<span class="keycap wide">CLICK / TAP</span><span class="instruction-label">SELECT / PLACE</span><span class="instruction-spacer"></span><span class="keycap">TAB</span><span class="keycap">↵</span><span class="instruction-label">KEYBOARD</span>'
+      : '<span class="keycap">A</span><span class="keycap">D</span><span class="instruction-label">MOVE</span><span class="instruction-spacer"></span><span class="keycap wide">SPACE</span><span class="instruction-label">JUMP</span><span class="keycap">E</span><span class="instruction-label">TURN VALVE</span>';
+    $("game-canvas").setAttribute("aria-label", puzzleMode
+      ? "Canal abacus puzzle. Select a bead, then place it in a reachable empty slot."
+      : "Side-scrolling aqueduct game. Move with A and D or arrow keys, jump with Space or W, and use E near a valve.");
+  }
+
   function returnToMainMenu() {
+    cancelBeadAnimation();
     started = false;
     paused = false;
     selectedLevelIndex = game.levelIndex;
@@ -347,6 +432,16 @@
     runScore += earned;
     bestScore = Math.max(bestScore, runScore);
     game.unlockedLevel = Math.max(game.unlockedLevel, Math.min(game.levels.length - 1, game.levelIndex + 1));
+    puzzle.unlockedLevel = game.unlockedLevel;
+    saveProgress();
+    updateScoreDisplay();
+  }
+
+  function recordPuzzleScore() {
+    runScore += puzzle.score;
+    bestScore = Math.max(bestScore, runScore);
+    game.unlockedLevel = Math.max(game.unlockedLevel, Math.min(game.levels.length - 1, puzzle.levelIndex + 1));
+    puzzle.unlockedLevel = game.unlockedLevel;
     saveProgress();
     updateScoreDisplay();
   }
@@ -354,11 +449,240 @@
   function syncHud() {
     const level = game.level;
     levelName.textContent = level.name;
-    levelNumber.textContent = String(game.levelIndex + 1).padStart(2, "0");
-    valveCount.textContent = `${game.valves.filter(Boolean).length} / ${game.valves.length}`;
-    objectiveText.textContent = game.gateOpen ? "The outlet is open" : level.detail;
+    const levelIndex = activeMode === "puzzle" ? puzzle.levelIndex : game.levelIndex;
+    levelNumber.textContent = String(levelIndex + 1).padStart(2, "0");
+    if (activeMode === "puzzle") {
+      valveCount.textContent = `${String(puzzle.movesRemaining).padStart(2, "0")} / ${String(puzzle.definition.moveLimit).padStart(2, "0")}`;
+      updatePuzzleDashboard();
+    } else {
+      valveCount.textContent = `${game.valves.filter(Boolean).length} / ${game.valves.length}`;
+      objectiveText.textContent = game.gateOpen ? "The outlet is open" : level.detail;
+    }
     $("pause-button").setAttribute("aria-label", paused ? "Resume game" : "Pause game");
     $("pause-button").textContent = paused ? "▶" : "Ⅱ";
+  }
+
+  function updatePuzzleDashboard() {
+    const columns = puzzle.getColumnStatus();
+    $("puzzle-moves").textContent = String(puzzle.movesRemaining).padStart(2, "0");
+    $("puzzle-timer").textContent = formatClock(puzzle.displayedSeconds);
+    $("puzzle-score").textContent = puzzle.score.toLocaleString("en-US").padStart(5, "0");
+    const allBalanced = columns.every(({ balanced }) => balanced);
+    $("ledger-status").textContent = allBalanced ? "LEDGER BALANCED" : "LEDGER OPEN";
+    $("ledger-status").classList.toggle("is-balanced", allBalanced);
+    $("puzzle-targets").replaceChildren(...columns.map(({ target, balanced }, index) => {
+      const chip = document.createElement("span");
+      chip.className = `sum-chip${balanced ? " is-matched" : ""}`;
+      chip.textContent = String(target);
+      chip.setAttribute("aria-label", `${puzzle.definition.columnNames[index]} target ${target}`);
+      return chip;
+    }));
+    $("puzzle-sums").replaceChildren(...columns.map(({ sum, target, balanced }, index) => {
+      const chip = document.createElement("span");
+      chip.className = `sum-chip ${balanced ? "is-matched" : "is-mismatched"}`;
+      chip.textContent = String(sum);
+      chip.setAttribute("aria-label", `${puzzle.definition.columnNames[index]} sum ${sum}, target ${target}`);
+      return chip;
+    }));
+    updateBudgetIndicators();
+  }
+
+  function updateBudgetIndicators() {
+    const moveThreshold = Math.max(2, Math.ceil(puzzle.definition.moveLimit * 0.25));
+    const movesLow = puzzle.movesRemaining <= moveThreshold;
+    const timeLow = puzzle.displayedSeconds <= 20;
+    $("move-metric").classList.toggle("is-low", movesLow);
+    $("clock-metric").classList.toggle("is-low", timeLow);
+    const warnings = [];
+    if (timeLow) warnings.push("water clock under 20 seconds");
+    if (movesLow) warnings.push(`${puzzle.movesRemaining} move${puzzle.movesRemaining === 1 ? "" : "s"} remaining`);
+    const warning = warnings.length ? `Low budget: ${warnings.join(" · ")}` : "";
+    if ($("budget-warning").textContent !== warning) $("budget-warning").textContent = warning;
+  }
+
+  function formatClock(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  }
+
+  function renderPuzzleBoard(focusCell = null) {
+    const reachable = puzzle.getReachableCells();
+    const selected = puzzle.getSelectedBead();
+    const columns = puzzle.getColumnStatus();
+    const fragment = document.createDocumentFragment();
+    confluenceBoard.style.setProperty("--column-count", String(puzzle.columns));
+    confluenceBoard.style.setProperty("--row-count", String(puzzle.rows));
+    const spacer = document.createElement("span");
+    spacer.className = "board-spacer";
+    spacer.setAttribute("aria-hidden", "true");
+    fragment.append(spacer);
+
+    puzzle.definition.columnNames.forEach((name, column) => {
+      const heading = document.createElement("div");
+      heading.className = "column-heading";
+      heading.style.gridColumn = String(column + 2);
+      heading.style.gridRow = "1";
+      heading.classList.add(columns[column].balanced ? "is-balanced" : "is-mismatched");
+      const label = document.createElement("span");
+      label.textContent = name;
+      const total = document.createElement("strong");
+      total.className = "column-sum";
+      total.textContent = String(columns[column].sum);
+      const target = document.createElement("span");
+      target.className = "column-target";
+      target.textContent = `TARGET ${columns[column].target}`;
+      heading.append(label, total, target);
+      fragment.append(heading);
+    });
+
+    for (let row = 0; row < puzzle.rows; row++) {
+      const track = document.createElement("span");
+      track.className = "track-label";
+      track.style.gridColumn = "1";
+      track.style.gridRow = String(row + 2);
+      track.textContent = puzzle.definition.trackNames[row];
+      fragment.append(track);
+      for (let column = 0; column < puzzle.columns; column++) {
+        const key = puzzle.cellKey(row, column);
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = "canal-cell";
+        cell.style.gridColumn = String(column + 2);
+        cell.style.gridRow = String(row + 2);
+        cell.dataset.row = String(row);
+        cell.dataset.column = String(column);
+        if (columns[column].balanced) cell.classList.add("balanced-column");
+        if (puzzle.junctions.has(column)) {
+          cell.classList.add("junction-cell");
+          const junction = document.createElement("span");
+          junction.className = "junction-dot";
+          junction.setAttribute("aria-hidden", "true");
+          cell.append(junction);
+        }
+        if (puzzle.blockedEdges.has(`${row}:${column}`)) {
+          const barrier = document.createElement("span");
+          barrier.className = "canal-barrier";
+          barrier.setAttribute("aria-hidden", "true");
+          cell.append(barrier);
+        }
+        if (reachable.has(key)) cell.classList.add("reachable");
+        const beadId = puzzle.cells[row][column];
+        if (beadId) {
+          const bead = puzzle.beads.get(beadId);
+          cell.setAttribute("aria-label", `${puzzle.definition.trackNames[row]}, ${puzzle.definition.columnNames[column]}, bead value ${bead.value}`);
+          cell.setAttribute("aria-pressed", String(selected?.id === beadId));
+          if (selected?.id === beadId) cell.classList.add("selected");
+          const counter = document.createElement("span");
+          counter.className = `bead-counter bead-v${bead.value}`;
+          counter.textContent = String(bead.value);
+          counter.setAttribute("aria-hidden", "true");
+          cell.append(counter);
+        } else {
+          cell.setAttribute("aria-label", `${puzzle.definition.trackNames[row]}, ${puzzle.definition.columnNames[column]}, empty${reachable.has(key) ? ", reachable" : ""}`);
+          if (selected && !reachable.has(key)) cell.classList.add("blocked-destination");
+        }
+        fragment.append(cell);
+      }
+    }
+    confluenceBoard.replaceChildren(fragment);
+    if (focusCell) {
+      confluenceBoard.querySelector(`[data-row="${focusCell.row}"][data-column="${focusCell.column}"]`)?.focus();
+    }
+  }
+
+  function handlePuzzleEvents(events) {
+    for (const event of events) {
+      if (event.type === "selected" || event.type === "deselected") {
+        $("puzzle-feedback").textContent = event.type === "selected"
+          ? "Choose a glowing empty slot, or drag this bead to it."
+          : "Select a bead, then choose an open canal slot.";
+        $("puzzle-feedback").classList.remove("is-warning");
+        const bead = puzzle.beads.get(event.beadId);
+        renderPuzzleBoard({ row: bead.row, column: bead.column });
+        playSound("click");
+      } else if (event.type === "blocked" || event.type === "hint") {
+        $("puzzle-feedback").textContent = event.message;
+        $("puzzle-feedback").classList.add("is-warning");
+        playSound("click");
+      } else if (event.type === "moved") {
+        const refundNames = event.refundedColumns.map((column) => puzzle.definition.columnNames[column]);
+        const refundMessage = refundNames.length
+          ? ` ${refundNames.join(", ")} matched; ${refundNames.length} move${refundNames.length === 1 ? "" : "s"} refunded.`
+          : "";
+        $("puzzle-feedback").textContent = `Bead moved. ${event.columnStatus.every(({ balanced }) => balanced) ? "The ledger balances." : "Keep balancing the columns."}${refundMessage}`;
+        $("puzzle-feedback").classList.remove("is-warning");
+        const route = event.path.map(({ row, column }) => {
+          const cell = confluenceBoard.querySelector(`[data-row="${row}"][data-column="${column}"]`);
+          if (!cell) return null;
+          const rect = cell.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        }).filter(Boolean);
+        renderPuzzleBoard(event.to);
+        const destination = confluenceBoard.querySelector(`[data-row="${event.to.row}"][data-column="${event.to.column}"] .bead-counter`);
+        animateBeadAlongRoute(destination, route);
+        updatePuzzleDashboard();
+        valveCount.textContent = `${String(puzzle.movesRemaining).padStart(2, "0")} / ${String(puzzle.definition.moveLimit).padStart(2, "0")}`;
+        playSound("bead");
+      } else if (event.type === "timer") {
+        $("puzzle-timer").textContent = formatClock(event.seconds);
+        updateBudgetIndicators();
+        if (event.seconds === 20 || event.seconds === 10) playSound("warning");
+      } else if (event.type === "complete") {
+        showPuzzleOutcome("complete", () => {
+          recordPuzzleScore();
+          updatePuzzleDashboard();
+          playSound("complete");
+        });
+      } else if (event.type === "failed") {
+        $("ledger-status").textContent = "LEDGER UNSETTLED";
+        playSound("fall");
+        showPuzzleOutcome("failed");
+      }
+    }
+  }
+
+  function animateBeadAlongRoute(bead, route) {
+    if (!bead || typeof bead.animate !== "function" || route.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const destination = bead.getBoundingClientRect();
+    const destinationPoint = { x: destination.left + destination.width / 2, y: destination.top + destination.height / 2 };
+    const keyframes = route.map((point, index) => ({
+      transform: `translate(${point.x - destinationPoint.x}px, ${point.y - destinationPoint.y}px)`,
+      offset: index / (route.length - 1),
+      easing: "ease-in-out"
+    }));
+    const animation = bead.animate(keyframes, {
+      duration: Math.min(850, Math.max(220, (route.length - 1) * 110)),
+      fill: "none"
+    });
+    beadMoveAnimation = animation;
+    const finish = () => {
+      if (beadMoveAnimation !== animation) return;
+      beadMoveAnimation = null;
+      const outcome = queuedPuzzleOutcome;
+      queuedPuzzleOutcome = null;
+      if (outcome) outcome();
+    };
+    animation.onfinish = finish;
+    animation.oncancel = finish;
+  }
+
+  function showPuzzleOutcome(kind, beforeReveal = null) {
+    const reveal = () => {
+      if (beforeReveal) beforeReveal();
+      showOverlay(kind);
+    };
+    if (beadMoveAnimation) queuedPuzzleOutcome = reveal;
+    else reveal();
+  }
+
+  function cancelBeadAnimation() {
+    queuedPuzzleOutcome = null;
+    const animation = beadMoveAnimation;
+    beadMoveAnimation = null;
+    if (!animation) return;
+    animation.onfinish = null;
+    animation.oncancel = null;
+    animation.cancel();
   }
 
   function readInput() {
@@ -376,34 +700,42 @@
   }
 
   function frame(time) {
-    const dt = previousTime ? Math.min((time - previousTime) / 1000, 0.05) : 0;
+    const elapsed = previousTime ? Math.max(0, (time - previousTime) / 1000) : 0;
+    const dt = Math.min(elapsed, 0.05);
     previousTime = time;
     animationTime += dt;
     if (started && !paused && overlay.hidden) {
-      const events = game.update(dt, readInput());
-      if (events.length) {
-        syncHud();
-        for (const event of events) {
-          if (event.type === "fall") {
-            contextText.textContent = "The current carried you back";
-            lastContext = contextText.textContent;
-            playSound("fall");
-          } else if (event.type === "valve") {
-            contextText.textContent = `${event.name} · flow restored`;
-            lastContext = contextText.textContent;
-            playSound("valve");
-          } else if (event.type === "complete") {
-            recordLevelScore();
-            playSound("complete");
-            showOverlay("complete");
-          }
-        }
+      if (activeMode === "puzzle") {
+        handlePuzzleEvents(puzzle.update(elapsed));
       } else {
-        updateContext();
+        const events = game.update(dt, readInput());
+        if (events.length) {
+          syncHud();
+          for (const event of events) {
+            if (event.type === "fall") {
+              contextText.textContent = "The current carried you back";
+              lastContext = contextText.textContent;
+              playSound("fall");
+            } else if (event.type === "valve") {
+              contextText.textContent = `${event.name} · flow restored`;
+              lastContext = contextText.textContent;
+              playSound("valve");
+            } else if (event.type === "complete") {
+              recordLevelScore();
+              playSound("complete");
+              showOverlay("complete");
+            }
+          }
+        } else {
+          updateContext();
+        }
       }
     }
-    if (mainMenu.hidden) draw();
-    else drawMenuBackground(time);
+    if (mainMenu.hidden) {
+      if (activeMode === "action") draw();
+    } else {
+      drawMenuBackground(time);
+    }
     window.requestAnimationFrame(frame);
   }
 
@@ -1189,7 +1521,7 @@
   }
 
   function togglePause() {
-    if (!started || game.status !== "playing") return;
+    if (!started || (activeMode === "puzzle" ? puzzle.status !== "playing" : game.status !== "playing")) return;
     paused = !paused;
     if (paused) showOverlay("paused");
     else overlay.hidden = true;
@@ -1197,18 +1529,79 @@
     playSound("click");
   }
 
+  confluenceBoard.addEventListener("click", (event) => {
+    if (suppressNextBoardClick) {
+      suppressNextBoardClick = false;
+      window.clearTimeout(suppressClickTimer);
+      return;
+    }
+    if (beadMoveAnimation) return;
+    const cell = event.target.closest(".canal-cell");
+    if (!cell || activeMode !== "puzzle") return;
+    handlePuzzleEvents(puzzle.interact(Number(cell.dataset.row), Number(cell.dataset.column)));
+  });
+
+  confluenceBoard.addEventListener("pointerdown", (event) => {
+    if (activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation || event.button !== 0 || event.isPrimary === false) return;
+    const cell = event.target.closest(".canal-cell");
+    if (!cell) return;
+    const row = Number(cell.dataset.row);
+    const column = Number(cell.dataset.column);
+    const beadId = puzzle.cells[row][column];
+    if (!beadId) return;
+    dragPointer = { pointerId: event.pointerId, beadId, row, column, x: event.clientX, y: event.clientY };
+  });
+
+  window.addEventListener("pointerup", (event) => {
+    const drag = dragPointer;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragPointer = null;
+    if (activeMode !== "puzzle" || puzzle.status !== "playing" || beadMoveAnimation) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 12) return;
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".canal-cell");
+    if (!target || !confluenceBoard.contains(target)) return;
+    const row = Number(target.dataset.row);
+    const column = Number(target.dataset.column);
+    if (row === drag.row && column === drag.column) return;
+
+    event.preventDefault();
+    suppressNextBoardClick = true;
+    window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = window.setTimeout(() => { suppressNextBoardClick = false; }, 0);
+
+    if (puzzle.cells[row][column]) {
+      if (puzzle.selectedBeadId !== puzzle.cells[row][column]) {
+        handlePuzzleEvents(puzzle.interact(row, column));
+      }
+      return;
+    }
+    if (puzzle.selectedBeadId !== drag.beadId) {
+      handlePuzzleEvents(puzzle.interact(drag.row, drag.column));
+    }
+    handlePuzzleEvents(puzzle.interact(row, column));
+  });
+
+  window.addEventListener("pointercancel", (event) => {
+    if (dragPointer?.pointerId === event.pointerId) dragPointer = null;
+  });
+
   window.addEventListener("keydown", (event) => {
     const code = event.code;
-    if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(code)) event.preventDefault();
+    if (activeMode === "action" && ["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(code)) event.preventDefault();
     if (code === "Escape" || code === "KeyP") {
       togglePause();
       return;
     }
     if (code === "KeyR" && started) {
-      game.restart();
+      if (activeMode === "puzzle") {
+        cancelBeadAnimation();
+        puzzle.restart();
+      }
+      else game.restart();
       syncHud();
+      if (activeMode === "puzzle") renderPuzzleBoard();
     }
-    if (started && game.status === "playing" && !keys.has(code)) {
+    if (activeMode === "action" && started && game.status === "playing" && !keys.has(code)) {
       if (["Space", "ArrowUp", "KeyW"].includes(code)) {
         jumpQueued = true;
         playSound("jump");
@@ -1234,7 +1627,7 @@
       event.preventDefault();
       button.setPointerCapture(event.pointerId);
       touchControls.add(control);
-      if (started && game.status === "playing") {
+      if (activeMode === "action" && started && game.status === "playing") {
         if (control === "jump") {
           jumpQueued = true;
           playSound("jump");
@@ -1249,7 +1642,13 @@
   });
 
   $("restart-button").addEventListener("click", () => {
-    game.restart();
+    if (activeMode === "puzzle") {
+      cancelBeadAnimation();
+      puzzle.restart();
+      renderPuzzleBoard();
+    } else {
+      game.restart();
+    }
     started = true;
     paused = false;
     deathsAtLevelStart = game.deaths;
