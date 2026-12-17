@@ -26,7 +26,9 @@
         moveLimit: 7,
         timeLimit: 120,
         junctions: [1],
-        blockedEdges: [{ row: 1, column: 0 }],
+        obstacles: [
+          { id: "first-closed-gate", type: "floodgate", row: 1, column: 0, connection: "east" }
+        ],
         beads: [
           { id: "l1-a", value: 1, row: 0, column: 0 },
           { id: "l1-b", value: 3, row: 0, column: 2 },
@@ -67,9 +69,11 @@
         moveLimit: 9,
         timeLimit: 110,
         junctions: [1, 2],
-        blockedEdges: [
-          { row: 0, column: 2 },
-          { row: 3, column: 1 }
+        obstacles: [
+          { id: "twin-north-gate", type: "floodgate", row: 0, column: 2, connection: "east" },
+          { id: "reed-silt-bank", type: "silt", row: 3, column: 1, connection: "east" },
+          { id: "inner-restriction", type: "restricted", row: 1, column: 0, connection: "east" },
+          { id: "twin-blocked-junction", type: "blocked-junction", row: 2, column: 2, connection: "south" }
         ],
         beads: [
           { id: "l2-a", value: 2, row: 0, column: 0 },
@@ -115,10 +119,11 @@
         moveLimit: 11,
         timeLimit: 105,
         junctions: [1, 3],
-        blockedEdges: [
-          { row: 0, column: 1 },
-          { row: 1, column: 3 },
-          { row: 3, column: 0 }
+        obstacles: [
+          { id: "cross-silt-bank", type: "silt", row: 0, column: 1, connection: "east" },
+          { id: "bridge-floodgate", type: "floodgate", row: 1, column: 3, connection: "east" },
+          { id: "lower-restriction", type: "restricted", row: 3, column: 0, connection: "east" },
+          { id: "reed-junction-block", type: "blocked-junction", row: 2, column: 1, connection: "south" }
         ],
         beads: [
           { id: "l3-a", value: 2, row: 0, column: 0 },
@@ -174,12 +179,14 @@
         moveLimit: 12,
         timeLimit: 100,
         junctions: [0, 2, 4],
-        blockedEdges: [
-          { row: 0, column: 3 },
-          { row: 1, column: 0 },
-          { row: 2, column: 0 },
-          { row: 3, column: 2 },
-          { row: 4, column: 1 }
+        obstacles: [
+          { id: "delta-sea-gate", type: "floodgate", row: 0, column: 3, connection: "east" },
+          { id: "south-silt-bank", type: "silt", row: 1, column: 0, connection: "east" },
+          { id: "heart-restriction", type: "restricted", row: 2, column: 0, connection: "east" },
+          { id: "north-gate", type: "floodgate", row: 3, column: 2, connection: "east" },
+          { id: "upper-silt-bank", type: "silt", row: 4, column: 1, connection: "east" },
+          { id: "delta-junction-block", type: "blocked-junction", row: 1, column: 2, connection: "south" },
+          { id: "sea-junction-block", type: "blocked-junction", row: 3, column: 4, connection: "south" }
         ],
         beads: [
           { id: "l4-a", value: 1, row: 0, column: 0 },
