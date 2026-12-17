@@ -5,6 +5,12 @@
   const MOVE_SPEED = 245;
   const JUMP_SPEED = 565;
   const INTERACT_DISTANCE = 78;
+  const OBSTACLE_LABELS = {
+    floodgate: "Closed floodgate",
+    silt: "Silted canal",
+    restricted: "Restricted waterway",
+    "blocked-junction": "Blocked junction"
+  };
 
   class AqueductGame {
     constructor(levels, world) {
@@ -156,7 +162,36 @@
       this.rows = puzzle.trackNames.length;
       this.columns = puzzle.columnNames.length;
       this.targets = [...puzzle.targets];
-      this.blockedEdges = new Set(puzzle.blockedEdges.map(({ row, column }) => `${row}:${column}`));
+      const configuredObstacles = puzzle.obstacles || [];
+      const legacyObstacles = (puzzle.blockedEdges || []).map(({ row, column }, edgeIndex) => ({
+        id: `legacy-edge-${edgeIndex}`,
+        type: "restricted",
+        row,
+        column,
+        connection: "east"
+      }));
+      this.obstacles = [...configuredObstacles, ...legacyObstacles].map((obstacle, index) => {
+        const label = obstacle.label || OBSTACLE_LABELS[obstacle.type] || OBSTACLE_LABELS.restricted;
+        const connectionLabel = obstacle.connection === "south" || obstacle.type === "blocked-junction"
+          ? "vertical junction"
+          : "eastbound canal";
+        return {
+          ...obstacle,
+          id: obstacle.id || `obstacle-${index}`,
+          label,
+          connectionLabel,
+          description: obstacle.description || `${label} blocks the ${connectionLabel}. Follow an open route instead.`
+        };
+      });
+      this.blockedEdges = new Set();
+      this.blockedJunctions = new Set();
+      for (const obstacle of this.obstacles) {
+        if (obstacle.connection === "south" || obstacle.type === "blocked-junction") {
+          this.blockedJunctions.add(`${obstacle.row}:${obstacle.column}`);
+        } else {
+          this.blockedEdges.add(`${obstacle.row}:${obstacle.column}`);
+        }
+      }
       this.junctions = new Set(puzzle.junctions);
       this.beads = new Map(puzzle.beads.map((bead) => [bead.id, { ...bead }]));
       this.cells = Array.from({ length: this.rows }, () => Array(this.columns).fill(null));
@@ -169,6 +204,9 @@
       this.timeRemaining = puzzle.timeLimit;
       this.displayedSeconds = Math.ceil(puzzle.timeLimit);
       this.score = 0;
+      this.scoreBreakdown = { exactMatches: 0, completion: 0, moveEfficiency: 0, timeRemaining: 0 };
+      this.completionTime = 0;
+      this.stars = 0;
       this.moveCount = 0;
       this.selectedBeadId = null;
       this.status = "playing";
@@ -197,6 +235,10 @@
 
     getSelectedBead() {
       return this.selectedBeadId ? this.beads.get(this.selectedBeadId) : null;
+    }
+
+    getObstaclesAt(row, column) {
+      return this.obstacles.filter((obstacle) => obstacle.row === row && obstacle.column === column);
     }
 
     getReachableCells() {
@@ -242,8 +284,12 @@
           this.visitCell(nextRow, nextColumn, from, previous, queue);
         }
         if (this.junctions.has(column)) {
-          this.visitCell(row - 1, column, from, previous, queue);
-          this.visitCell(row + 1, column, from, previous, queue);
+          if (row > 0 && !this.blockedJunctions.has(`${row - 1}:${column}`)) {
+            this.visitCell(row - 1, column, from, previous, queue);
+          }
+          if (row < this.rows - 1 && !this.blockedJunctions.has(`${row}:${column}`)) {
+            this.visitCell(row + 1, column, from, previous, queue);
+          }
         }
       }
       return previous;
@@ -282,23 +328,46 @@
       this.selectedBeadId = null;
       this.movesRemaining -= 1;
       this.moveCount += 1;
-      this.score += 25;
 
       const columnStatus = this.getColumnStatus();
       const sums = columnStatus.map(({ sum }) => sum);
+      const matchedColumns = [];
       const refundedColumns = [];
       columnStatus.forEach(({ balanced }, index) => {
-        if (!previousColumnStatus[index].balanced && balanced && !this.claimedTargetRefunds.has(index)) {
-          this.claimedTargetRefunds.add(index);
-          this.movesRemaining += 1;
-          refundedColumns.push(index);
+        if (!previousColumnStatus[index].balanced && balanced) {
+          matchedColumns.push(index);
+          if (!this.claimedTargetRefunds.has(index)) {
+            this.claimedTargetRefunds.add(index);
+            this.movesRemaining += 1;
+            refundedColumns.push(index);
+            this.score += this.definition.scoring.exactMatch;
+            this.scoreBreakdown.exactMatches += this.definition.scoring.exactMatch;
+          }
         }
       });
-      const events = [{ type: "moved", beadId, from, to: { row, column }, path, sums, columnStatus, refundedColumns }];
+      const events = [{ type: "moved", beadId, from, to: { row, column }, path, sums, columnStatus, matchedColumns, refundedColumns }];
       if (columnStatus.every(({ balanced }) => balanced)) {
         this.status = "complete";
-        this.score += 1000 + this.movesRemaining * 100 + Math.ceil(this.timeRemaining) * 5;
-        events.push({ type: "complete", score: this.score, levelIndex: this.levelIndex });
+        const scoring = this.definition.scoring;
+        const moveEfficiency = Math.min(this.definition.moveLimit, Math.max(0, this.movesRemaining));
+        this.scoreBreakdown.completion = scoring.completion;
+        this.scoreBreakdown.moveEfficiency = Math.floor(scoring.moveBonus * moveEfficiency / this.definition.moveLimit);
+        this.scoreBreakdown.timeRemaining = Math.floor(scoring.timeBonus * this.timeRemaining / this.definition.timeLimit);
+        this.score += this.scoreBreakdown.completion +
+          this.scoreBreakdown.moveEfficiency +
+          this.scoreBreakdown.timeRemaining;
+        this.completionTime = Math.max(0, this.definition.timeLimit - this.timeRemaining);
+        this.stars = this.score >= scoring.starThresholds[2] ? 3 :
+          this.score >= scoring.starThresholds[1] ? 2 : 1;
+        events.push({
+          type: "complete",
+          score: this.score,
+          stars: this.stars,
+          remainingMoves: this.movesRemaining,
+          completionTime: this.completionTime,
+          scoreBreakdown: { ...this.scoreBreakdown },
+          levelIndex: this.levelIndex
+        });
       } else if (this.movesRemaining <= 0) {
         this.status = "failed";
         events.push({ type: "failed", reason: "moves" });
