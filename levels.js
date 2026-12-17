@@ -3,6 +3,13 @@
   const ground = (x, width) => ({ x, y: 468, width, height: 72, kind: "ground" });
   const ledge = (x, y, width) => ({ x, y, width, height: 18, kind: "ledge" });
   const valve = (x, y, name) => ({ x, y, name });
+  const scoring = (twoStars, threeStars) => ({
+    completion: 1000,
+    exactMatch: 100,
+    moveBonus: 500,
+    timeBonus: 500,
+    starThresholds: [0, twoStars, threeStars]
+  });
 
   window.AQUEDUCT_LEVELS = [
     {
@@ -25,6 +32,7 @@
         targets: [4, 4, 3],
         moveLimit: 8,
         timeLimit: 180,
+        scoring: scoring(1500, 2200),
         junctions: [1],
         obstacles: [
           { id: "first-closed-gate", type: "floodgate", row: 1, column: 0, connection: "east" }
@@ -72,6 +80,7 @@
         ],
         moveLimit: 6,
         timeLimit: 110,
+        scoring: scoring(1650, 2300),
         junctions: [1, 2],
         obstacles: [
           { id: "twin-north-gate", type: "floodgate", row: 0, column: 2, connection: "east" },
@@ -122,6 +131,7 @@
         targets: [4, 4, 3, 5],
         moveLimit: 4,
         timeLimit: 85,
+        scoring: scoring(1650, 2250),
         junctions: [1, 2],
         obstacles: [
           { id: "silted-north-gate", type: "floodgate", row: 0, column: 1, connection: "east" },
@@ -186,6 +196,7 @@
         targets: [3, 4, 2, 5, 3],
         moveLimit: 12,
         timeLimit: 100,
+        scoring: scoring(1600, 2150),
         junctions: [0, 2, 4],
         obstacles: [
           { id: "delta-sea-gate", type: "floodgate", row: 0, column: 3, connection: "east" },
