@@ -6,8 +6,8 @@
 
   window.AQUEDUCT_LEVELS = [
     {
-      name: "THE FIRST BRAID",
-      subtitle: "A quiet beginning",
+      name: "THE QUIET DELTA",
+      subtitle: "A calm first braid",
       spawn: { x: 54, y: 426 },
       platforms: [
         ground(0, 390), ground(456, 504),
@@ -18,13 +18,13 @@
       gateX: 858,
       exitX: 916,
       exitLabel: "THE OUTLET",
-      detail: "Read the current. Make the first turn.",
+      detail: "Select a bead, follow an open canal, and balance three columns.",
       puzzle: {
         columnNames: ["SOURCE", "BRAID", "OUTLET"],
         trackNames: ["LOWER", "MIDDLE", "UPPER"],
         targets: [4, 4, 3],
-        moveLimit: 7,
-        timeLimit: 120,
+        moveLimit: 8,
+        timeLimit: 180,
         junctions: [1],
         obstacles: [
           { id: "first-closed-gate", type: "floodgate", row: 1, column: 0, connection: "east" }
@@ -44,13 +44,13 @@
           { x: 500, y: 336, width: 420, arches: 4 }
         ],
         abacuses: [{ x: 54, y: 185, seed: 3 }],
-        ledgers: [{ x: 744, y: 229, title: "TIDE RECORD", mark: "01 / EAST" }],
+        ledgers: [{ x: 744, y: 229, title: "QUIET DELTA", mark: "01 / BEGIN" }],
         floodgates: []
       }
     },
     {
-      name: "TWIN CHANNEL",
-      subtitle: "Two streams, one source",
+      name: "THE SPLIT CHANNELS",
+      subtitle: "Two braids, one ledger",
       spawn: { x: 46, y: 426 },
       platforms: [
         ground(0, 240), ground(310, 648),
@@ -61,12 +61,16 @@
       gateX: 858,
       exitX: 916,
       exitLabel: "THE OUTLET",
-      detail: "Climb the old stonework to reach the high wheel.",
+      detail: "Balance the west and east channel targets.",
       puzzle: {
         columnNames: ["WEST", "REED", "TWIN", "EAST"],
         trackNames: ["LOWER", "INNER", "MIDDLE", "UPPER"],
         targets: [2, 4, 5, 2],
-        moveLimit: 9,
+        targetGroups: [
+          { name: "WEST", columns: [0, 1] },
+          { name: "EAST", columns: [2, 3] }
+        ],
+        moveLimit: 6,
         timeLimit: 110,
         junctions: [1, 2],
         obstacles: [
@@ -94,13 +98,13 @@
           { x: 632, y: 318, width: 300, arches: 3 }
         ],
         abacuses: [{ x: 34, y: 183, seed: 5 }, { x: 568, y: 177, seed: 9 }],
-        ledgers: [{ x: 765, y: 230, title: "TWIN TIDES", mark: "02 / NORTH" }],
+        ledgers: [{ x: 765, y: 230, title: "SPLIT CHANNELS", mark: "02 / WEST · EAST" }],
         floodgates: [{ x: 330, y: 315, scale: 0.62 }]
       }
     },
     {
-      name: "CROSS-CURRENTS",
-      subtitle: "A crossing of old stone",
+      name: "THE SILTED FLOODGATES",
+      subtitle: "A strategic crossing through silt and stone",
       spawn: { x: 44, y: 426 },
       platforms: [
         ground(0, 170), ground(235, 200), ground(500, 205), ground(785, 175),
@@ -111,30 +115,31 @@
       gateX: 858,
       exitX: 916,
       exitLabel: "THE OUTLET",
-      detail: "Three wheels braid the channels back together.",
+      detail: "Balance four columns around silted canals and closed floodgates.",
       puzzle: {
-        columnNames: ["SOUTH", "CROSS", "STONE", "WEST", "NORTH"],
-        trackNames: ["LOWER", "REED", "BRIDGE", "UPPER"],
-        targets: [3, 2, 4, 2, 2],
-        moveLimit: 11,
-        timeLimit: 105,
-        junctions: [1, 3],
+        columnNames: ["SILT", "REED", "BASIN", "GATE"],
+        trackNames: ["LOWER", "INNER", "CROSSING", "UPPER"],
+        targets: [4, 4, 3, 5],
+        moveLimit: 4,
+        timeLimit: 85,
+        junctions: [1, 2],
         obstacles: [
-          { id: "cross-silt-bank", type: "silt", row: 0, column: 1, connection: "east" },
-          { id: "bridge-floodgate", type: "floodgate", row: 1, column: 3, connection: "east" },
-          { id: "lower-restriction", type: "restricted", row: 3, column: 0, connection: "east" },
-          { id: "reed-junction-block", type: "blocked-junction", row: 2, column: 1, connection: "south" }
+          { id: "silted-north-gate", type: "floodgate", row: 0, column: 1, connection: "east" },
+          { id: "reed-silt-bank", type: "silt", row: 3, column: 1, connection: "east" },
+          { id: "inner-silt-crossing", type: "silt", row: 1, column: 1, connection: "east" },
+          { id: "basin-floodgate", type: "floodgate", row: 2, column: 2, connection: "east" },
+          { id: "upper-junction-block", type: "blocked-junction", row: 2, column: 1, connection: "south" },
+          { id: "crossing-restriction", type: "restricted", row: 0, column: 2, connection: "south" }
         ],
         beads: [
           { id: "l3-a", value: 2, row: 0, column: 0 },
-          { id: "l3-b", value: 1, row: 0, column: 1 },
-          { id: "l3-c", value: 2, row: 1, column: 2 },
-          { id: "l3-d", value: 1, row: 1, column: 3 },
-          { id: "l3-e", value: 1, row: 2, column: 0 },
-          { id: "l3-f", value: 1, row: 2, column: 4 },
-          { id: "l3-g", value: 2, row: 3, column: 1 },
-          { id: "l3-h", value: 1, row: 3, column: 2 },
-          { id: "l3-i", value: 2, row: 3, column: 3 }
+          { id: "l3-b", value: 1, row: 1, column: 0 },
+          { id: "l3-c", value: 1, row: 2, column: 0 },
+          { id: "l3-d", value: 2, row: 3, column: 0 },
+          { id: "l3-e", value: 3, row: 0, column: 1 },
+          { id: "l3-f", value: 2, row: 0, column: 2 },
+          { id: "l3-g", value: 3, row: 3, column: 2 },
+          { id: "l3-h", value: 2, row: 2, column: 3 }
         ]
       },
       scene: {
@@ -147,10 +152,13 @@
         ],
         abacuses: [{ x: 28, y: 180, seed: 11 }, { x: 566, y: 177, seed: 4 }],
         ledgers: [
-          { x: 280, y: 225, title: "CROSSING LOG", mark: "03 / BRIDGE" },
-          { x: 756, y: 210, title: "WEST CHANNEL", mark: "03 / WEST" }
+          { x: 280, y: 225, title: "SILT LEDGER", mark: "03 / FLOODGATES" },
+          { x: 756, y: 210, title: "FOUR TARGETS", mark: "03 / ROUTE" }
         ],
-        floodgates: [{ x: 478, y: 309, scale: 0.68 }]
+        floodgates: [
+          { x: 248, y: 309, scale: 0.64 },
+          { x: 686, y: 316, scale: 0.7 }
+        ]
       }
     },
     {
