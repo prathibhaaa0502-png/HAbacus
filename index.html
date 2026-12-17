@@ -39,7 +39,7 @@
               <nav class="menu-actions" aria-label="Game menu">
                 <button class="menu-action play-action" id="play-button" type="button">
                   <span class="action-index">↗</span>
-                  <span class="action-copy"><strong>Play</strong><small>Balance the first ledger</small></span>
+                  <span class="action-copy"><strong>Play</strong><small>Explore the Quiet Delta</small></span>
                   <span class="action-arrow" aria-hidden="true">→</span>
                 </button>
                 <button class="menu-action" id="levels-button" type="button" aria-pressed="false">
@@ -100,7 +100,7 @@
           <div class="game-toolbar">
             <div class="level-readout">
               <span class="status-dot" aria-hidden="true"></span>
-              <span id="level-name">THE FIRST BRAID</span>
+              <span id="level-name">THE QUIET DELTA</span>
               <span class="toolbar-divider" aria-hidden="true">/</span>
               <span id="level-number">01</span>
             </div>
@@ -124,13 +124,13 @@
                 </div>
                 <div class="puzzle-metric">
                   <span class="metric-label">COLUMN TOTALS</span>
-                  <div class="metric-values" id="puzzle-sums"></div>
+                  <div class="metric-values" id="puzzle-sums" aria-live="polite" aria-atomic="true"></div>
                 </div>
-                <div class="puzzle-metric">
+                <div class="puzzle-metric" id="move-metric">
                   <span class="metric-label">MOVES LEFT</span>
                   <strong class="metric-number" id="puzzle-moves">07</strong>
                 </div>
-                <div class="puzzle-metric">
+                <div class="puzzle-metric" id="clock-metric">
                   <span class="metric-label">WATER CLOCK</span>
                   <strong class="metric-number" id="puzzle-timer">02:00</strong>
                 </div>
@@ -138,7 +138,23 @@
                   <span class="metric-label">SCORE</span>
                   <strong class="metric-number" id="puzzle-score">00000</strong>
                 </div>
+                <p class="budget-warning" id="budget-warning" role="status" aria-live="polite" aria-atomic="true"></p>
               </div>
+
+              <section class="tutorial-panel" id="tutorial-panel" aria-labelledby="tutorial-title" aria-live="polite" hidden>
+                <div class="tutorial-copy">
+                  <p class="tutorial-step-count" id="tutorial-step-count"></p>
+                  <h2 id="tutorial-title"></h2>
+                  <p class="tutorial-description" id="tutorial-description"></p>
+                  <p class="tutorial-example" id="tutorial-example" hidden></p>
+                </div>
+                <div class="tutorial-controls">
+                  <button class="tutorial-text-button" id="tutorial-skip" type="button">Skip guide</button>
+                  <button class="tutorial-text-button" id="tutorial-back" type="button">Back</button>
+                  <button class="tutorial-text-button" id="tutorial-replay" type="button" hidden>Replay demo</button>
+                  <button class="tutorial-next" id="tutorial-next" type="button">Next <span aria-hidden="true">→</span></button>
+                </div>
+              </section>
 
               <section class="board-frame" aria-labelledby="board-title">
                 <header class="board-heading">
@@ -146,7 +162,10 @@
                     <p class="board-kicker">CONFLUENT CANAL SYSTEM</p>
                     <h2 id="board-title">Balance the waterways</h2>
                   </div>
-                  <span class="ledger-status" id="ledger-status">LEDGER OPEN</span>
+                  <div class="board-heading-actions">
+                    <button class="guide-chip" id="tutorial-button" type="button" aria-controls="tutorial-panel" aria-expanded="false">FIELD GUIDE</button>
+                    <span class="ledger-status" id="ledger-status" role="status" aria-live="polite" aria-atomic="true">LEDGER OPEN</span>
+                  </div>
                 </header>
                 <div class="board-scroll">
                   <div class="confluence-board" id="confluence-board" role="group" aria-label="Canal tracks and numerical beads"></div>
@@ -155,8 +174,11 @@
                   <p class="puzzle-feedback" id="puzzle-feedback" aria-live="polite">Select a bead and slot, or drag the bead along an open canal.</p>
                   <div class="board-legend" aria-label="Board legend">
                     <span><i class="legend-bead" aria-hidden="true"></i> bead</span>
-                    <span><i class="legend-junction" aria-hidden="true"></i> junction</span>
-                    <span><i class="legend-barrier" aria-hidden="true"></i> restricted</span>
+                    <span><i class="legend-junction" aria-hidden="true"></i> open junction</span>
+                    <span><i class="legend-obstacle legend-floodgate" aria-hidden="true"></i> gate</span>
+                    <span><i class="legend-obstacle legend-silt" aria-hidden="true"></i> silt</span>
+                    <span><i class="legend-obstacle legend-restricted" aria-hidden="true"></i> restricted</span>
+                    <span><i class="legend-obstacle legend-blocked-junction" aria-hidden="true"></i> blocked junction</span>
                   </div>
                 </footer>
               </section>
