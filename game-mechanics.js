@@ -161,6 +161,10 @@
       this.beads = new Map(puzzle.beads.map((bead) => [bead.id, { ...bead }]));
       this.cells = Array.from({ length: this.rows }, () => Array(this.columns).fill(null));
       for (const bead of this.beads.values()) this.cells[bead.row][bead.column] = bead.id;
+      this.claimedTargetRefunds = new Set();
+      this.getColumnStatus().forEach(({ balanced }, column) => {
+        if (balanced) this.claimedTargetRefunds.add(column);
+      });
       this.movesRemaining = puzzle.moveLimit;
       this.timeRemaining = puzzle.timeLimit;
       this.displayedSeconds = Math.ceil(puzzle.timeLimit);
@@ -183,6 +187,14 @@
       });
     }
 
+    getColumnStatus() {
+      return this.getColumnSums().map((sum, index) => ({
+        sum,
+        target: this.targets[index],
+        balanced: sum === this.targets[index]
+      }));
+    }
+
     getSelectedBead() {
       return this.selectedBeadId ? this.beads.get(this.selectedBeadId) : null;
     }
@@ -190,33 +202,58 @@
     getReachableCells() {
       const bead = this.getSelectedBead();
       if (!bead) return new Set();
+      const reachable = this.getReachablePaths();
+      reachable.delete(this.cellKey(bead.row, bead.column));
+      return new Set(reachable.keys());
+    }
+
+    getReachablePath(row, column) {
+      const bead = this.getSelectedBead();
+      if (!bead) return null;
       const origin = this.cellKey(bead.row, bead.column);
-      const visited = new Set([origin]);
+      const destination = this.cellKey(row, column);
+      const paths = this.getReachablePaths();
+      if (!paths.has(destination) || destination === origin) return null;
+      const path = [];
+      let current = destination;
+      while (current !== null) {
+        const [pathRow, pathColumn] = current.split(":").map(Number);
+        path.push({ row: pathRow, column: pathColumn });
+        current = paths.get(current);
+      }
+      return path.reverse();
+    }
+
+    getReachablePaths() {
+      const bead = this.getSelectedBead();
+      if (!bead) return new Map();
+      const origin = this.cellKey(bead.row, bead.column);
+      const previous = new Map([[origin, null]]);
       const queue = [[bead.row, bead.column]];
       for (let head = 0; head < queue.length; head++) {
         const [row, column] = queue[head];
+        const from = this.cellKey(row, column);
         const horizontal = [
           [row, column - 1, Math.min(column, column - 1)],
           [row, column + 1, column]
         ];
         for (const [nextRow, nextColumn, edgeColumn] of horizontal) {
           if (nextColumn < 0 || nextColumn >= this.columns || this.blockedEdges.has(`${row}:${edgeColumn}`)) continue;
-          this.visitCell(nextRow, nextColumn, visited, queue);
+          this.visitCell(nextRow, nextColumn, from, previous, queue);
         }
         if (this.junctions.has(column)) {
-          this.visitCell(row - 1, column, visited, queue);
-          this.visitCell(row + 1, column, visited, queue);
+          this.visitCell(row - 1, column, from, previous, queue);
+          this.visitCell(row + 1, column, from, previous, queue);
         }
       }
-      visited.delete(origin);
-      return visited;
+      return previous;
     }
 
-    visitCell(row, column, visited, queue) {
+    visitCell(row, column, from, previous, queue) {
       if (row < 0 || row >= this.rows || column < 0 || column >= this.columns) return;
       const key = this.cellKey(row, column);
-      if (visited.has(key) || this.cells[row][column]) return;
-      visited.add(key);
+      if (previous.has(key) || this.cells[row][column]) return;
+      previous.set(key, from);
       queue.push([row, column]);
     }
 
@@ -231,11 +268,12 @@
 
       const bead = this.getSelectedBead();
       if (!bead) return [{ type: "hint", message: "Select a bead to trace its canal." }];
-      const destination = this.cellKey(row, column);
-      if (!this.getReachableCells().has(destination)) {
+      const path = this.getReachablePath(row, column);
+      if (!path) {
         return [{ type: "blocked", message: "That route is blocked. Follow the open canal or a junction." }];
       }
 
+      const previousColumnStatus = this.getColumnStatus();
       const from = { row: bead.row, column: bead.column };
       this.cells[from.row][from.column] = null;
       this.cells[row][column] = bead.id;
@@ -246,8 +284,18 @@
       this.moveCount += 1;
       this.score += 25;
 
-      const events = [{ type: "moved", beadId, from, to: { row, column }, sums: this.getColumnSums() }];
-      if (this.isSolved()) {
+      const columnStatus = this.getColumnStatus();
+      const sums = columnStatus.map(({ sum }) => sum);
+      const refundedColumns = [];
+      columnStatus.forEach(({ balanced }, index) => {
+        if (!previousColumnStatus[index].balanced && balanced && !this.claimedTargetRefunds.has(index)) {
+          this.claimedTargetRefunds.add(index);
+          this.movesRemaining += 1;
+          refundedColumns.push(index);
+        }
+      });
+      const events = [{ type: "moved", beadId, from, to: { row, column }, path, sums, columnStatus, refundedColumns }];
+      if (columnStatus.every(({ balanced }) => balanced)) {
         this.status = "complete";
         this.score += 1000 + this.movesRemaining * 100 + Math.ceil(this.timeRemaining) * 5;
         events.push({ type: "complete", score: this.score, levelIndex: this.levelIndex });
@@ -263,8 +311,9 @@
       this.timeRemaining = Math.max(0, this.timeRemaining - Math.max(0, delta));
       const seconds = Math.ceil(this.timeRemaining);
       if (seconds <= 0) {
+        this.displayedSeconds = 0;
         this.status = "failed";
-        return [{ type: "failed", reason: "time" }];
+        return [{ type: "timer", seconds: 0 }, { type: "failed", reason: "time" }];
       }
       if (seconds !== this.displayedSeconds) {
         this.displayedSeconds = seconds;
@@ -274,7 +323,7 @@
     }
 
     isSolved() {
-      return this.getColumnSums().every((sum, index) => sum === this.targets[index]);
+      return this.getColumnStatus().every(({ balanced }) => balanced);
     }
 
     cellKey(row, column) {
