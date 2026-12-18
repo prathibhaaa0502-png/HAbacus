@@ -116,6 +116,7 @@
       overlayButton.onclick = () => {
         paused = false;
         overlay.hidden = true;
+        syncHud();
         playSound("click");
       };
       overlayHint.hidden = true;
